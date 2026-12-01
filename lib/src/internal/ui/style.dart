@@ -1,6 +1,10 @@
 import 'dart:ui' show ImageFilter;
 
+// Newer Flutter deprecates these for material_ui and cupertino_ui, which need
+// Flutter 3.47; this package still supports Flutter 3.38.
+// ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// The inset around a bank page (3-D Secure and the like). Bank pages are

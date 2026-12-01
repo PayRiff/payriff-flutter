@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+// Newer Flutter deprecates these for material_ui and cupertino_ui, which need
+// Flutter 3.47; this package still supports Flutter 3.38.
+// ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 

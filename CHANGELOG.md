@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.0 - 2026-12-01
+
+The first stable release, with the same behaviour as 1.0.0-rc.9.
+From here on the public API follows Semantic Versioning: 1.x releases add
+features and fixes, and only 2.0.0 may break your code.
+
+- `PayriffPaymentView`, a ready-made payment screen, and the
+  `PayriffCardForm` and `Payriff.confirmCardPayment` it is built on.
+- Apple Pay on iOS and Google Pay on Android, as the merchant's Payriff
+  config allows.
+- The card is encrypted on the device; the app holds only the publishable
+  key and the order's `clientSecret`.
+- 3-D Secure in a native sheet, and a typed `PayriffResult` read from
+  Payriff.
+- Pinned connections, and card payments refused on rooted, jailbroken or
+  hooked devices.
+- Azerbaijani, English, Russian and Arabic, light and dark mode,
+  right-to-left layouts.
+
 ## 1.0.0-rc.9 - 2026-12-01
 
 ### Fixed
