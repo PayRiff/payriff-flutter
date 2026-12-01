@@ -6,6 +6,7 @@ import '../card/card_form.dart';
 import '../card/client_order.dart';
 import '../config.dart';
 import '../error.dart';
+import '../internal/card/attestation.dart';
 import '../internal/card/device_integrity.dart';
 import '../internal/logger.dart';
 import '../internal/wallet/wallet_button.dart';
@@ -221,6 +222,9 @@ class _StandaloneWalletButtonState extends State<_StandaloneWalletButton> {
   /// The order while the wallet is offered for it; `null` hides the button.
   PayriffClientOrder? _order;
 
+  /// CONTRACT §21.2: what the read of [_order] asked for device attestation.
+  AttestationRequest? _attestation;
+
   /// The availability last passed to `onAvailabilityChange`.
   bool? _reported;
   bool _paying = false;
@@ -276,8 +280,9 @@ class _StandaloneWalletButtonState extends State<_StandaloneWalletButton> {
       return _decide(generation, null);
     }
     final PayriffClientOrder order;
+    final AttestationRequest? attestation;
     try {
-      order = await Payriff.retrieveOrder(
+      (:order, :attestation) = await retrieveOrderForPayment(
         orderId: widget.orderId,
         clientSecret: widget.clientSecret,
       );
@@ -299,14 +304,21 @@ class _StandaloneWalletButtonState extends State<_StandaloneWalletButton> {
       config: config,
       logger: logger,
     );
-    _decide(generation, offered ? order : null);
+    _decide(generation, offered ? order : null, attestation);
   }
 
   bool _current(int generation) => mounted && generation == _generation;
 
-  void _decide(int generation, PayriffClientOrder? order) {
+  void _decide(
+    int generation,
+    PayriffClientOrder? order, [
+    AttestationRequest? attestation,
+  ]) {
     if (!_current(generation)) return;
-    setState(() => _order = order);
+    setState(() {
+      _order = order;
+      _attestation = order == null ? null : attestation;
+    });
     final bool available = order != null;
     if (_reported != available) {
       _reported = available;
@@ -322,6 +334,7 @@ class _StandaloneWalletButtonState extends State<_StandaloneWalletButton> {
       context,
       kind: widget.kind,
       order: order,
+      attestation: _attestation,
       orderId: widget.orderId,
       clientSecret: widget.clientSecret,
     );

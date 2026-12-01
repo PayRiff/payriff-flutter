@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.1.0 - 2026-12-01
+
+Device attestation (CONTRACT revision 14), verified on Payriff's server.
+Nothing changes until Payriff's backend asks for it: until then the
+requests are exactly as in 1.0.0.
+
+- When an order asks for it, every card and wallet payment request carries
+  a proof signed by Google (Play Integrity, Android) or Apple (App Attest,
+  iOS), fresh for every attempt, the retries included. Payriff checks it
+  before it decrypts the card.
+- The iOS privacy manifest now declares what the plugin sends to Payriff,
+  as the native iOS SDK does: Payment Info, Purchase History and, new,
+  Device ID (the App Attest key id). All linked, not tracking, app
+  functionality. Add Device ID to your app's App Store privacy details.
+- No new API and nothing to code. Give Payriff your Android package name
+  and the SHA-256 of your Play app signing key, and your iOS Team ID and
+  bundle id.
+- Payments are never blocked on the device: when attestation fails or takes
+  longer than 10 s, the request says why and Payriff decides. When Payriff
+  refuses the device, the result is `failed(deviceCompromised)`.
+- On iOS, one App Attest key per install and Payriff host, its id kept in
+  the Keychain on this device only. The logs never show the token, the key
+  id or the assertion.
+- The plugin adds `com.google.android.play:integrity` 1.6.0 on Android and
+  links DeviceCheck on iOS. The Dart package now depends on `crypto`.
+
 ## 1.0.0 - 2026-12-01
 
 The first stable release, with the same behaviour as 1.0.0-rc.9.

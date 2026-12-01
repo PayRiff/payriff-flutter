@@ -13,6 +13,7 @@ import 'package:flutter/rendering.dart';
 import '../config.dart';
 import '../error.dart';
 import '../internal/amount.dart';
+import '../internal/card/attestation.dart';
 import '../internal/card/card_strings.dart';
 import '../internal/card/device_integrity.dart';
 import '../internal/card/payment_view_scope.dart';
@@ -333,6 +334,10 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
   final PayriffCardController _card = PayriffCardController();
 
   PayriffClientOrder? _order;
+
+  /// CONTRACT §21.2: what the read of [_order] asked for device attestation;
+  /// a wallet payment's `/pay` carries it.
+  AttestationRequest? _attestation;
   bool _loading = true;
 
   /// Why the order did not load or can no longer be paid; its message, or
@@ -442,6 +447,7 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
   Future<void> _start() async {
     final int generation = ++_loadGeneration;
     _order = null;
+    _attestation = null;
     _error = null;
     _finished = false;
     _deviceRefused = false;
@@ -516,9 +522,10 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
     SdkLogger logger,
   ) async {
     PayriffClientOrder? order;
+    AttestationRequest? attestation;
     PayriffError? error;
     try {
-      order = await Payriff.retrieveOrder(
+      (:order, :attestation) = await retrieveOrderForPayment(
         orderId: widget.orderId,
         clientSecret: widget.clientSecret,
       );
@@ -538,6 +545,7 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
     setState(() {
       _loading = false;
       _order = order;
+      _attestation = attestation;
       _orderOffersWallet = order != null && kind != null && problem == null;
       if (error != null) _error = error;
     });
@@ -608,6 +616,7 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
         context,
         kind: kind,
         order: order,
+        attestation: _attestation,
         orderId: widget.orderId,
         clientSecret: widget.clientSecret,
         viewStrings: widget.strings,

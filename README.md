@@ -28,7 +28,9 @@ it is built on.
 - **Pinned connections and device checks**: the SDK's API calls trust only
   Payriff's certificate authorities, and card payments are refused on rooted
   or jailbroken devices and with hooking tools such as Frida (see
-  [Security](#security)).
+  [Security](#security)). When Payriff asks for it, payments also carry a
+  Play Integrity or App Attest proof (see
+  [Device attestation](#device-attestation)).
 - A Flutter plugin on top of `webview_flutter`. Its small native part (card
   encryption, app id, screen protection, hardened app hand-offs, removing
   3-D Secure website data, device checks) needs no setup.
@@ -51,7 +53,7 @@ minimum), but those versions are unsupported and untested.
 flutter pub add payriff
 ```
 
-This adds `payriff: ^1.0.0`, which takes every 1.x release: features and
+This adds `payriff: ^1.1.0`, which takes every 1.x release: features and
 fixes, never a breaking change.
 
 Then complete the [platform setup](#platform-setup).
@@ -850,6 +852,37 @@ unless you collect the entries yourself.
   `allowCompromisedDevices` is ignored outside debug builds. So a flag left
   on can never reach the app you ship.
 
+## Device attestation
+
+When Payriff asks for it, the SDK proves to Payriff's server that a payment
+comes from your genuine app on a genuine device: with Play Integrity on
+Android and App Attest on iOS. Every card and wallet payment request then
+carries a fresh token or assertion signed by Google or Apple, and Payriff
+checks it before it decrypts the card. Until Payriff turns it on for your
+application, nothing changes.
+
+- **Nothing to code.** There is no API and no setting. Give Payriff your
+  Android package name and the SHA-256 of your Play app signing key (Play
+  Console, App integrity, App signing key certificate), and your iOS Team ID
+  and bundle id.
+- **iOS environments.** Without the App Attest entitlement (you do not need
+  it), App Store and TestFlight builds attest in Apple's production
+  environment, and builds you run from Xcode in the development one, which
+  Payriff accepts only in its sandbox. The simulator cannot attest.
+- **Devices without Google Play** (for example Huawei) cannot get a Play
+  Integrity token. Their requests say so, and Payriff decides.
+- **Payments are never blocked on the device.** When attestation fails or
+  takes longer than 10 s, the payment goes on with the reason, and Payriff's
+  answer decides. When Payriff refuses the device, the result is
+  `failed(deviceCompromised)`, as for a rooted device.
+- On iOS the SDK registers one App Attest key per install and Payriff host,
+  and keeps its id in the Keychain, on this device only. The logs never
+  show the token, the key id or the assertion.
+- **iOS privacy manifest.** The plugin's `PrivacyInfo.xcprivacy` declares
+  Payment Info, Purchase History and Device ID (the App Attest key id),
+  collected for App Functionality, linked to the user, no tracking. Reflect
+  this in your App Store privacy details.
+
 ## Platform setup
 
 ### Android
@@ -872,6 +905,8 @@ unless you collect the entries yourself.
 - Google Pay: the plugin depends on `com.google.android.gms:play-services-wallet`
   and declares `com.google.android.gms.wallet.api.enabled` in its manifest.
   Nothing to add.
+- Device attestation: the plugin depends on
+  `com.google.android.play:integrity`. Nothing to add.
 
 ### iOS
 
@@ -938,6 +973,7 @@ See [example/README.md](example/README.md).
 | Blank 3-D Secure page or `networkError` in Android release builds | Add the `INTERNET` permission to the main manifest. |
 | `networkError`: "Payriff's server certificate could not be verified." | A proxy (Charles, Burp, mitmproxy) or a network that intercepts TLS sits between the app and Payriff. The SDK's connections are pinned: turn the proxy off and use the debug logs to see the traffic. |
 | `deviceCompromised` on a test device | The device is rooted or jailbroken (Android emulator images with `su` count too), a hooking tool such as Frida runs, a debugger is attached to a release build, or the check could not complete (`check failed`, for example in widget tests, which have no native plugin). Turn on `enableLogging` to see which signal matched. For development and tests, set `allowCompromisedDevices: true` and run a debug build. |
+| `deviceCompromised` with `payriffCode` `14030` | Payriff's server refused this device's Play Integrity or App Attest proof (see [Device attestation](#device-attestation)). The card was sent but not charged; the order can still be paid on another device. |
 | `deviceCompromised` although `allowCompromisedDevices` is `true` | The app is a profile or release build (for example `flutter run --release`, or an app from TestFlight or a store). The flag works only in debug builds; the log says "PayriffConfig.allowCompromisedDevices is ignored outside debug builds". Run a debug build on the test device. |
 | `presentationFailed` | The `BuildContext` has no `Navigator` above it (for example a context above `MaterialApp`). |
 | No Apple Pay or Google Pay button | Turn on `enableLogging`: the `debug` line `Apple Pay offered: false (…)` names the first condition that failed, such as a missing configuration, the other platform's wallet, a Google Pay order without a `gatewayMerchantId` (set `PayriffGooglePayConfig.gatewayMerchantId`), or a device without a Visa or Mastercard card in its wallet. |

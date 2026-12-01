@@ -131,6 +131,55 @@ class NativeCalls {
   /// is thrown instead.
   Object? observeThreeDsRequestsReply = true;
 
+  // CONTRACT §21: Play Integrity and App Attest. Every reply list below is
+  // used one entry per call before its default; an entry that is a [Future]
+  // replies when it completes, an [Exception] is thrown.
+
+  /// Replies of `playIntegrityToken`; by default a fresh `TOKEN-<n>.<n>`.
+  final List<Object?> playIntegrityReplies = <Object?>[];
+
+  /// The Play Integrity tokens handed out so far.
+  int playIntegrityTokens = 0;
+
+  /// The reply of `appAttestIsSupported`.
+  Object? appAttestSupported = true;
+
+  /// The Keychain: the keyId stored per account (API host).
+  final Map<String, String> keychain = <String, String>{};
+
+  /// Replies of `appAttestGenerateKey`; by default `{keyId: KEY<n>+/=}`.
+  final List<Object?> generateKeyReplies = <Object?>[];
+
+  /// The App Attest keys generated so far.
+  int generatedKeys = 0;
+
+  /// Replies of `appAttestAttestKey`; by default the bytes of
+  /// `ATTESTATION-<keyId>`.
+  final List<Object?> attestKeyReplies = <Object?>[];
+
+  /// Replies of `appAttestGenerateAssertion`; by default the bytes of
+  /// `ASSERTION-<n>`.
+  final List<Object?> assertionReplies = <Object?>[];
+
+  /// The assertions handed out so far.
+  int assertions = 0;
+
+  /// The native calls of device attestation, in order.
+  List<MethodCall> get attestationCalls => calls
+      .where(
+        (MethodCall c) =>
+            c.method.startsWith('playIntegrity') ||
+            c.method.startsWith('appAttest'),
+      )
+      .toList();
+
+  Future<Object?> _attestationReply(List<Object?> replies, Object? fallback) {
+    final Object? reply = replies.isNotEmpty ? replies.removeAt(0) : fallback;
+    if (reply is Exception) throw reply;
+    if (reply is Future<Object?>) return reply;
+    return Future<Object?>.value(reply);
+  }
+
   Future<void> _deviceCheckAnswer() {
     final Duration? delay = deviceCheckDelay;
     if (delay == null) return Completer<void>().future;
@@ -222,6 +271,48 @@ class NativeCalls {
               return reply;
             case 'stopObservingThreeDsRequests':
               return null;
+            case 'playIntegrityToken':
+              final int n = ++playIntegrityTokens;
+              return _attestationReply(playIntegrityReplies, <String, Object?>{
+                'token': 'TOKEN-$n.$n',
+              });
+            case 'playIntegrityPrepare':
+              return <String, Object?>{'prepared': true};
+            case 'appAttestIsSupported':
+              final Object? reply = appAttestSupported;
+              if (reply is Exception) throw reply;
+              return reply;
+            case 'appAttestGenerateKey':
+              final int n = ++generatedKeys;
+              return _attestationReply(generateKeyReplies, <String, Object?>{
+                'keyId': 'KEY$n+/=',
+              });
+            case 'appAttestAttestKey':
+              final Object? keyId =
+                  (call.arguments as Map<Object?, Object?>)['keyId'];
+              return _attestationReply(attestKeyReplies, <String, Object?>{
+                'attestation': utf8.encode('ATTESTATION-$keyId'),
+              });
+            case 'appAttestGenerateAssertion':
+              final int n = ++assertions;
+              return _attestationReply(assertionReplies, <String, Object?>{
+                'assertion': utf8.encode('ASSERTION-$n'),
+              });
+            case 'appAttestReadKeyId':
+              final Map<Object?, Object?> args =
+                  call.arguments as Map<Object?, Object?>;
+              return <String, Object?>{'keyId': keychain[args['account']]};
+            case 'appAttestStoreKeyId':
+              final Map<Object?, Object?> args =
+                  call.arguments as Map<Object?, Object?>;
+              keychain[args['account']! as String] = args['keyId']! as String;
+              return <String, Object?>{'stored': true};
+            case 'appAttestDeleteKeyId':
+              final Map<Object?, Object?> args =
+                  call.arguments as Map<Object?, Object?>;
+              final bool current = keychain[args['account']] == args['keyId'];
+              if (current) keychain.remove(args['account']);
+              return <String, Object?>{'deleted': current};
           }
           return null;
         });
@@ -266,7 +357,21 @@ class FakeClientBackend {
 
   /// The order's `googlePay` part (CONTRACT §17.3); `null` sends `null`.
   Map<String, Object?>? googlePay;
+
+  /// The order's `mobileAttestation` (CONTRACT §21.2); `null` leaves the
+  /// field out, as before revision 14.
+  Object? mobileAttestation;
   Map<String, Object?> payPayload;
+
+  /// Successive `/pay` answers before anything else: an HTTP status with
+  /// its JSON body (CONTRACT §21.6, `attestation.json` → `payErrors`).
+  final List<(int, Map<String, Object?>)> payRejections =
+      <(int, Map<String, Object?>)>[];
+
+  /// Successive answers of the App Attest key registration (CONTRACT
+  /// §21.5): an HTTP status with the envelope `code`, or `null` for no
+  /// response. Afterwards 200 with `00000`.
+  final List<(int, String)?> registrationAnswers = <(int, String)?>[];
 
   /// Successive `/three-ds` payloads (the last repeats). An `int` answers
   /// with that HTTP status instead.
@@ -309,7 +414,24 @@ class FakeClientBackend {
     final String path = request.url.path;
     http.Response ok(Map<String, Object?> payload) =>
         http.Response.bytes(utf8.encode(envelope(payload)), 200);
+    if (request.method == 'POST' && path.endsWith('/app-attest-key')) {
+      final (int, String)? answer = registrationAnswers.isNotEmpty
+          ? registrationAnswers.removeAt(0)
+          : (200, '00000');
+      if (answer == null) throw http.ClientException('offline');
+      final (int status, String code) = answer;
+      return http.Response(
+        jsonEncode(<String, Object?>{'code': code, 'message': 'Key $code'}),
+        status,
+      );
+    }
     if (request.method == 'POST' && path.endsWith('/pay')) {
+      if (payRejections.isNotEmpty) {
+        final (int status, Map<String, Object?> body) = payRejections.removeAt(
+          0,
+        );
+        return http.Response(jsonEncode(body), status);
+      }
       if (payFailures.isNotEmpty) {
         final int failure = payFailures.removeAt(0);
         if (failure == 0) throw http.ClientException('offline');
@@ -352,6 +474,7 @@ class FakeClientBackend {
       'paymentMethods': paymentMethods,
       'googlePay': googlePay,
       'applePay': null,
+      'mobileAttestation': ?mobileAttestation,
     });
   }
 }

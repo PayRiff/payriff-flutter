@@ -57,8 +57,10 @@ enum PayriffErrorCode {
   /// rooted or jailbroken, a hooking framework such as Frida is loaded, a
   /// debugger is attached to a release build, or the check could not
   /// complete, and `PayriffConfig.allowCompromisedDevices` is off (or
-  /// ignored: it works only in debug builds). Nothing was sent. Not fatal:
-  /// the order can still be paid on another device.
+  /// ignored: it works only in debug builds). Nothing was sent. Also when
+  /// Payriff's server refused the device's attestation (CONTRACT §21.6:
+  /// HTTP 403, `payriffCode` `14030`): the payment was sent but not
+  /// processed. Not fatal: the order can still be paid on another device.
   deviceCompromised('DEVICE_COMPROMISED'),
 
   /// Apple Pay or Google Pay failed (CONTRACT §17.11): its sheet could not

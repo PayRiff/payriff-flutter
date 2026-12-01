@@ -16,6 +16,7 @@ import '../../error.dart';
 import '../../payriff.dart';
 import '../../result.dart';
 import '../../strings.dart';
+import '../card/attestation.dart';
 import '../card/card_clock.dart';
 import '../card/card_flow.dart';
 import '../card/client_api.dart';
@@ -99,13 +100,16 @@ String walletDeviceProblem(WalletKind kind) => switch (kind) {
 /// `cancelled(userClosed)`). One payment at a time: while another one runs,
 /// the result is `failed(PAYMENT_IN_PROGRESS)`. The 3-D Secure sheet shows
 /// [viewStrings] (`PayriffPaymentView.strings`) over `PayriffConfig.strings`
-/// (CONTRACT §18.6). Never throws.
+/// (CONTRACT §18.6). [attestation] is what the read of [order] asked for
+/// (CONTRACT §21.2): every `/pay` attempt then carries device attestation.
+/// Never throws.
 Future<PayriffResult?> payWithWallet(
   BuildContext context, {
   required WalletKind kind,
   required PayriffClientOrder order,
   required String orderId,
   required String clientSecret,
+  AttestationRequest? attestation,
   PayriffStrings? viewStrings,
 }) async {
   if (paymentInProgress) {
@@ -156,6 +160,7 @@ Future<PayriffResult?> payWithWallet(
     kind: kind,
     config: config,
     order: order,
+    attestation: attestation,
     orderId: id,
     publishableKey: publishableKey,
     clientSecret: secret!,
@@ -202,6 +207,7 @@ final class _WalletPayment {
     required this.kind,
     required this.config,
     required this.order,
+    required this.attestation,
     required this.orderId,
     required this.publishableKey,
     required this.clientSecret,
@@ -213,6 +219,9 @@ final class _WalletPayment {
   final WalletKind kind;
   final PayriffConfig config;
   final PayriffClientOrder order;
+
+  /// CONTRACT §21.2: what the read of [order] asked for.
+  final AttestationRequest? attestation;
   final String orderId;
   final String publishableKey;
   final String clientSecret;
@@ -377,7 +386,7 @@ final class _WalletPayment {
       openSheet: openSheet,
       beforeSheet: beforeSheet,
     );
-    return payment.runWallet(kind, token);
+    return payment.runWallet(kind, token, attestation: attestation);
   }
 }
 

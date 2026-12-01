@@ -22,12 +22,14 @@ import WebKit
 ///   {event: notPresented}, and `applePayComplete` {status} -> {status} once the sheet is gone
 ///   (§17.6, `PayriffApplePaySession`).
 /// - `isSupported` -> bool: iOS 16 or later, for `Payriff.isSupported` (§18.8).
+/// - `appAttest…`: App Attest and the Keychain item of its keyId, for device attestation (§21.5,
+///   §21.7, `PayriffAppAttest`); Dart decides everything else.
 ///
 /// The platform view `payriff/apple_pay_button` is Apple's `PKPaymentButton`
 /// (`PayriffApplePayButtonFactory`, §17.10).
 ///
-/// Nothing here logs. Error messages are fixed strings without input data. The Apple Pay token
-/// is only passed on to Dart.
+/// Nothing here logs. Error messages are fixed strings without input data. The Apple Pay token,
+/// the App Attest keyId, attestation object and assertion are only passed on to Dart.
 public final class PayriffPlugin: NSObject, FlutterPlugin {
   static let channelName = "payriff/native"
   static let encryptionFailed = "encryption_failed"
@@ -79,6 +81,9 @@ public final class PayriffPlugin: NSObject, FlutterPlugin {
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any]
+    if PayriffAppAttest.handle(call.method, args, result: result) {
+      return
+    }
     switch call.method {
     case "encryptCard":
       encryptCard(args, result: result)

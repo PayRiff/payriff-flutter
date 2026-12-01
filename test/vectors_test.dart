@@ -331,8 +331,8 @@ void main() {
   });
 
   test('every vector file is covered by this file, card_vectors_test.dart, '
-      'tls_pinning_test.dart, wallet_vectors_test.dart or '
-      'design_options_test.dart', () {
+      'tls_pinning_test.dart, wallet_vectors_test.dart, '
+      'design_options_test.dart or attestation_test.dart', () {
     final Set<String> files = Directory('test/vectors')
         .listSync()
         .whereType<File>()
@@ -370,12 +370,16 @@ void main() {
       'corner_smoothing.json',
       'strings_override.json',
     };
+    // CONTRACT §21 (revision 14): every section asserted in
+    // test/attestation_test.dart.
+    const Set<String> coveredByAttestationTests = <String>{'attestation.json'};
     expect(files, <String>{
       ...covered,
       ...coveredByCardTests,
       ...coveredByPinningTests,
       ...coveredByWalletTests,
       ...coveredByDesignTests,
+      ...coveredByAttestationTests,
     });
   });
 }

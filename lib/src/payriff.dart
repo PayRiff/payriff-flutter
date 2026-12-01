@@ -8,6 +8,7 @@ import 'card/card_types.dart';
 import 'card/client_order.dart';
 import 'config.dart';
 import 'error.dart';
+import 'internal/card/attestation.dart';
 import 'internal/card/card_clock.dart';
 import 'internal/card/card_crypto.dart';
 import 'internal/card/card_flow.dart';
@@ -24,6 +25,7 @@ import 'internal/ui/three_ds_presentation.dart';
 import 'internal/wallet/wallet_rules.dart';
 import 'log.dart';
 import 'result.dart';
+import 'status.dart';
 import 'strings.dart';
 
 /// [Payriff.confirmCardPayment] with the texts of `PayriffPaymentView.strings`
@@ -41,6 +43,22 @@ Future<PayriffResult> confirmCardPaymentWithStrings(
   orderId: orderId,
   clientSecret: clientSecret,
   viewStrings: viewStrings,
+);
+
+/// The order read of `PayriffPaymentView` and the wallet buttons:
+/// [Payriff.retrieveOrder], plus what the order asks for device attestation
+/// (CONTRACT §21.2), which `PayriffClientOrder` does not show. When an open
+/// order (`CREATED` or `PENDING`) asks for it, the SDK prepares in the
+/// background (§21.2 warm-up). Internal to the SDK. Throws like
+/// [Payriff.retrieveOrder].
+Future<({PayriffClientOrder order, AttestationRequest? attestation})>
+retrieveOrderForPayment({
+  required String orderId,
+  required String clientSecret,
+}) => Payriff._retrieveOrder(
+  orderId: orderId,
+  clientSecret: clientSecret,
+  warmUp: true,
 );
 
 /// The Payriff SDK entry point.
@@ -74,7 +92,7 @@ Future<PayriffResult> confirmCardPaymentWithStrings(
 /// ```
 abstract final class Payriff {
   /// The version of this package.
-  static const String version = '1.0.0';
+  static const String version = '1.1.0';
 
   static PayriffConfig? _config;
 
@@ -169,7 +187,10 @@ abstract final class Payriff {
   /// 3. The order must be `CREATED` or `PENDING` and accept `CARD`, else
   ///    [PayriffErrorCode.orderNotPayable].
   /// 4. The card is encrypted on the device and sent; the form is locked
-  ///    meanwhile ([PayriffCardController.isProcessing]).
+  ///    meanwhile ([PayriffCardController.isProcessing]). When the order
+  ///    asks for it, the request carries a Play Integrity token or an App
+  ///    Attest assertion (CONTRACT §21), and a device Payriff's server
+  ///    refuses gives [PayriffErrorCode.deviceCompromised].
   /// 5. 3-D Secure runs in the SDK's sheet when the bank asks for it, then
   ///    the status is polled (every 2.5 s, up to 120 s).
   ///
@@ -347,6 +368,16 @@ abstract final class Payriff {
   static Future<PayriffClientOrder> retrieveOrder({
     required String orderId,
     required String clientSecret,
+  }) async => (await _retrieveOrder(
+    orderId: orderId,
+    clientSecret: clientSecret,
+  )).order;
+
+  static Future<({PayriffClientOrder order, AttestationRequest? attestation})>
+  _retrieveOrder({
+    required String orderId,
+    required String clientSecret,
+    bool warmUp = false,
   }) async {
     final PayriffConfig? config = _config;
     if (config == null) {
@@ -360,22 +391,44 @@ abstract final class Payriff {
     final String? secret = usableClientSecret(clientSecret);
     final PayriffError? argumentError = orderArgumentError(id, secret);
     if (argumentError != null) throw PayriffException(argumentError);
-    final ClientApi api = ClientApi(
+    final String? appId = await NativeBridge.appId();
+    final SdkLogger logger = _loggerFor(config);
+    ClientApi newClient() => ClientApi(
       baseUrl: config.apiBaseUrl,
       publishableKey: publishableKey,
       clientSecret: secret!,
-      appId: await NativeBridge.appId(),
+      appId: appId,
       clock: cardClock,
-      logger: _loggerFor(config),
+      logger: logger,
     );
+    final ClientApi api = newClient();
+    final Map<String, Object?> payload;
     try {
-      return PayriffClientOrder.fromPayload(
-        await api.retrieveOrder(id),
-        requestedOrderId: id,
-      );
+      payload = await api.retrieveOrder(id);
     } finally {
       api.close();
     }
+    final PayriffClientOrder order = PayriffClientOrder.fromPayload(
+      payload,
+      requestedOrderId: id,
+    );
+    // CONTRACT §21.2: not part of the public order.
+    final AttestationRequest? attestation = AttestationRequest.fromOrderPayload(
+      payload,
+    );
+    if (warmUp &&
+        attestation != null &&
+        (order.status == PayriffPaymentStatus.created ||
+            order.status == PayriffPaymentStatus.pending)) {
+      warmUpAttestation(
+        request: attestation,
+        apiBaseUrl: config.apiBaseUrl,
+        orderId: id,
+        logger: logger,
+        newClient: newClient,
+      );
+    }
+    return (order: order, attestation: attestation);
   }
 
   /// Whether this device is compromised (CONTRACT §16.16): rooted or
@@ -405,6 +458,7 @@ abstract final class Payriff {
     _config = null;
     paymentInProgress = false;
     NativeBridge.resetCache();
+    resetAttestationState();
   }
 
   static SdkLogger _loggerFor(PayriffConfig config) => sdkLoggerFor(config);

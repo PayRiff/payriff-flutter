@@ -20,12 +20,28 @@ const Set<String> _secretHeaders = <String>{
   'x-secret-key',
 };
 
-/// JSON fields whose values never reach the logs.
+/// CONTRACT §21.8: the device attestation headers whose values show as
+/// `<redacted>`. The keyId is not secret, but it identifies the device.
+const Set<String> _attestationHeaders = <String>{
+  'x-app-attest-assertion',
+  'x-app-attest-client-data',
+  'x-app-attest-key-id',
+  'x-integrity-token',
+};
+
+/// JSON fields whose values never reach the logs. With CONTRACT §21.8: the
+/// order's attestation `challenge`, and the `keyId` and `attestation` of
+/// the App Attest key registration (`assertion` and `clientData` never
+/// travel in a body, but would not be logged either).
 const Set<String> _secretFields = <String>{
   'appkey',
   'app_key',
+  'assertion',
+  'attestation',
   'cardholder',
   'card_holder',
+  'challenge',
+  'clientdata',
   'clientsecret',
   'client_secret',
   'creq',
@@ -34,6 +50,7 @@ const Set<String> _secretFields = <String>{
   'encryptedmessage',
   'expirymonth',
   'expiryyear',
+  'keyid',
   'password',
   'secretkey',
   'secret_key',
@@ -82,7 +99,9 @@ String describeResponse(
 });
 
 /// [headers] sorted by name, with secret headers as `***(<length>)`, the
-/// publishable key reduced to its prefix and URLs redacted by [redactUrl].
+/// device attestation token, keyId, assertion and client data as
+/// `<redacted>`, the publishable key reduced to its prefix and URLs redacted
+/// by [redactUrl].
 Map<String, String> redactHeaders(Map<String, String> headers) {
   final List<String> names = headers.keys.toList()
     ..sort((String a, String b) => a.toLowerCase().compareTo(b.toLowerCase()));
@@ -94,6 +113,7 @@ Map<String, String> redactHeaders(Map<String, String> headers) {
 
 String _headerValue(String lowerName, String value) {
   if (_secretHeaders.contains(lowerName)) return redactSecret(value);
+  if (_attestationHeaders.contains(lowerName)) return '<redacted>';
   if (lowerName == 'x-public-key') {
     const String prefix = 'pr_pk_live_';
     return value.startsWith(prefix)

@@ -21,6 +21,7 @@ import '../status_resolution.dart';
 import '../strings.dart';
 import '../url_policy.dart';
 import '../wallet/wallet_rules.dart';
+import 'attestation.dart';
 import 'card_clock.dart';
 import 'card_crypto.dart';
 import 'client_api.dart';
@@ -740,14 +741,20 @@ final class CardPayment {
   /// `{"method":"APPLE_PAY"|"GOOGLE_PAY","encryptedMessage":"<token>"}`, no
   /// `x-secret-key` and a new idempotency key, then `nextAction` and status
   /// polling as for a card. The order was checked when the wallet was
-  /// offered, and the device right before this call. Never throws.
-  Future<PayriffResult> runWallet(WalletKind kind, String token) => _guarded(
+  /// offered, and the device right before this call. [attestation] is what
+  /// that order read asked for (CONTRACT §21.2). Never throws.
+  Future<PayriffResult> runWallet(
+    WalletKind kind,
+    String token, {
+    AttestationRequest? attestation,
+  }) => _guarded(
     () => _submit(
       PayRequest(
         body: walletPayBody(kind, token),
         wrappedKey: null,
         idempotencyKey: newIdempotencyKey(),
       ),
+      attestation,
     ),
   );
 
@@ -813,15 +820,20 @@ final class CardPayment {
 
   Future<PayriffResult> _run(CardPlaintext card) async {
     // Step 2: the order must be payable by card.
-    final PayriffClientOrder order;
+    final Map<String, Object?> payload;
     try {
-      order = PayriffClientOrder.fromPayload(
-        await api.retrieveOrder(orderId),
-        requestedOrderId: orderId,
-      );
+      payload = await api.retrieveOrder(orderId);
     } on PayriffException catch (e) {
       return PayriffResultFailed(error: e.error);
     }
+    final PayriffClientOrder order = PayriffClientOrder.fromPayload(
+      payload,
+      requestedOrderId: orderId,
+    );
+    // CONTRACT §21.2: this read says whether /pay carries attestation.
+    final AttestationRequest? attestation = AttestationRequest.fromOrderPayload(
+      payload,
+    );
     if (!order.isPayableByCard) {
       _logger.warning(
         'Order $orderId is not payable by card '
@@ -860,16 +872,36 @@ final class CardPayment {
         wrappedKey: sealed.wrappedKey,
         idempotencyKey: newIdempotencyKey(),
       ),
+      attestation,
     );
   }
 
   /// Step 3's `/pay` and step 4. The body bytes are zeroed afterwards.
-  Future<PayriffResult> _submit(PayRequest request) async {
+  ///
+  /// CONTRACT §21: when the order asked for [attestation], every `/pay`
+  /// attempt carries a fresh Play Integrity token or App Attest assertion,
+  /// or the reason there is none, and Payriff's answer decides (§21.6).
+  /// Without it the request is unchanged.
+  Future<PayriffResult> _submit(
+    PayRequest request,
+    AttestationRequest? attestation,
+  ) async {
     _sent = true;
     _onSubmitted?.call();
+    final AttestationPlatform? platform = AttestationPlatform.current;
+    final PayAttestation? attester = attestation == null || platform == null
+        ? null
+        : DeviceAttester(
+            request: attestation,
+            orderId: orderId,
+            platform: platform,
+            api: api,
+            logger: _logger,
+          );
+    if (attestation == null) _logger.info('Device attestation: not requested');
     final Map<String, Object?> payload;
     try {
-      payload = await api.pay(orderId, request);
+      payload = await api.pay(orderId, request, attestation: attester);
     } on PayriffException catch (e) {
       return PayriffResultFailed(error: e.error);
     } finally {

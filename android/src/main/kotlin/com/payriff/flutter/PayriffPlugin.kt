@@ -42,12 +42,15 @@ import java.util.concurrent.Executors
  * - `observeThreeDsRequests` {id, apiHost} -> bool and `stopObservingThreeDsRequests` {id} -> null: the request
  *   observer of the visible 3-D Secure WebView (§16.8, revision 13, [ThreeDsRequestObserver]), which calls
  *   `threeDsRequest` {id, url, mainFrame} on the Dart side
+ * - `playIntegrityToken` {cloudProjectNumber, requestHash} -> {token} | {error: reason} and
+ *   `playIntegrityPrepare` {cloudProjectNumber} -> {prepared: true} | {error: reason}: Play Integrity's
+ *   Standard API for device attestation (§21.4, §21.7, [PlayIntegrity]); Dart decides everything else
  *
  * The platform view `payriff/google_pay_button` is Google's `PayButton` ([GooglePayButtonFactory],
  * §17.10).
  *
- * Nothing here logs. Error messages are fixed strings without input data. The Google Pay token is
- * only passed on to Dart.
+ * Nothing here logs. Error messages are fixed strings without input data. The Google Pay token, the
+ * Play Integrity token and its request hash are only passed on.
  */
 class PayriffPlugin :
     FlutterPlugin,
@@ -193,9 +196,43 @@ class PayriffPlugin :
                 (args?.get("id") as? Number)?.toLong()?.let(threeDsRequests::stop)
                 result.success(null)
             }
+            "playIntegrityToken" -> playIntegrityToken(args, result)
+            "playIntegrityPrepare" -> playIntegrityPrepare(args, result)
             else -> result.notImplemented()
         }
     }
+
+    // Device attestation (§21.4) ---------------------------------------------------------------
+
+    /**
+     * A Play Integrity token for the request hash Dart computed (§21.3), or the reason there is
+     * none. Arguments that cannot be used reply `PLAY_INTEGRITY_ERROR:UNKNOWN`.
+     */
+    private fun playIntegrityToken(args: Map<*, *>?, result: MethodChannel.Result) {
+        val project = cloudProjectNumberOf(args)
+        val requestHash = args?.get("requestHash") as? String
+        val integrity = applicationContext?.let(::playIntegrityFor)
+        if (project == null || requestHash.isNullOrEmpty() || integrity == null) {
+            result.success(mapOf("error" to PlayIntegrityErrors.UNKNOWN))
+            return
+        }
+        integrity.token(project, requestHash) { result.success(it) }
+    }
+
+    /** Prepares the provider ahead of a payment (§21.2, warm-up). */
+    private fun playIntegrityPrepare(args: Map<*, *>?, result: MethodChannel.Result) {
+        val project = cloudProjectNumberOf(args)
+        val integrity = applicationContext?.let(::playIntegrityFor)
+        if (project == null || integrity == null) {
+            result.success(mapOf("error" to PlayIntegrityErrors.UNKNOWN))
+            return
+        }
+        integrity.prepare(project) { result.success(it) }
+    }
+
+    /** The positive project number Dart sent; the codec gives an Int or a Long. */
+    private fun cloudProjectNumberOf(args: Map<*, *>?): Long? =
+        (args?.get("cloudProjectNumber") as? Number)?.toLong()?.takeIf { it > 0 }
 
     /**
      * CONTRACT §16.8 (revision 13): the request observer on webview_flutter's WebView [id]. `false` when that
@@ -422,6 +459,12 @@ class PayriffPlugin :
 
         /** One per process, so the root results are kept for the process (§16.16). */
         private var integrity: DeviceIntegrity? = null
+
+        /** One per process: its providers are kept per project number (§21.4). Main thread only. */
+        private var playIntegrity: PlayIntegrity<*>? = null
+
+        fun playIntegrityFor(context: Context): PlayIntegrity<*> =
+            playIntegrity ?: PlayIntegrity(PlayIntegrityStandardApi(context)).also { playIntegrity = it }
 
         @Synchronized
         fun integrityFor(context: Context): DeviceIntegrity =

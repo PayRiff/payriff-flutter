@@ -77,19 +77,87 @@ final class GooglePayError extends GooglePayLoadResult {
   final int code;
 }
 
+/// The reply of `playIntegrityToken` (CONTRACT §21.4).
+sealed class PlayIntegrityReply {
+  const PlayIntegrityReply();
+}
+
+/// Play Integrity returned a token.
+final class PlayIntegrityToken extends PlayIntegrityReply {
+  /// Creates the reply for [token].
+  const PlayIntegrityToken(this.token);
+
+  /// The Standard API's integrity token, for `X-Integrity-Token`. Never
+  /// logged.
+  final String token;
+
+  @override
+  String toString() => 'PlayIntegrityToken(<redacted>)';
+}
+
+/// Play Integrity returned no token.
+final class PlayIntegrityFailure extends PlayIntegrityReply {
+  /// Creates the reply for [reason].
+  const PlayIntegrityFailure(this.reason);
+
+  /// The `X-Integrity-Error` value of CONTRACT §21.4:
+  /// `PLAY_SERVICES_UNAVAILABLE`, `PLAY_INTEGRITY_ERROR:<code>` or
+  /// `PLAY_INTEGRITY_ERROR:UNKNOWN`.
+  final String reason;
+
+  @override
+  String toString() => 'PlayIntegrityFailure($reason)';
+}
+
+/// The reply of an App Attest call (CONTRACT §21.5): its value, or a
+/// failure.
+sealed class AppAttestReply<T> {
+  const AppAttestReply();
+}
+
+/// The App Attest call returned [value].
+final class AppAttestOk<T> extends AppAttestReply<T> {
+  /// Creates the reply.
+  const AppAttestOk(this.value);
+
+  /// The keyId, the attestation object or the assertion. Never logged.
+  final T value;
+
+  @override
+  String toString() => 'AppAttestOk(<redacted>)';
+}
+
+/// The App Attest call failed.
+final class AppAttestFailure<T> extends AppAttestReply<T> {
+  /// Creates the reply; [dcErrorCode] is `null` for anything but a
+  /// `DCError`.
+  const AppAttestFailure([this.dcErrorCode]);
+
+  /// The raw value of the `DCError` code, for example 3 for `invalidKey`;
+  /// `null` when the failure was something else.
+  final int? dcErrorCode;
+
+  @override
+  String toString() => 'AppAttestFailure($dcErrorCode)';
+}
+
 /// The one wrapper around the plugin's `payriff/native` method channel
 /// (CONTRACT §16.11): card encryption, the app id and name, screen
 /// protection, hardened external launches, the removal of 3-D Secure website
 /// data (§9.1a), the device integrity checks (§16.16), PassKit and the
 /// Google Pay API (§17), the OS version check of `Payriff.isSupported`
-/// (§18.8), and the Android observer of the 3-D Secure WebView's requests
-/// (§16.8), whose reports come back on the same channel. Nothing else in
-/// the SDK touches the channel; the
-/// wallet buttons have their own channels (`payriff/apple_pay_button/<id>`,
-/// `payriff/google_pay_button/<id>`) for their taps.
+/// (§18.8), the Android observer of the 3-D Secure WebView's requests
+/// (§16.8), whose reports come back on the same channel, and the platform
+/// calls of device attestation (§21.7: Play Integrity, App Attest and the
+/// Keychain item of the App Attest key). Nothing else in the SDK touches
+/// the channel; the wallet buttons have their own channels
+/// (`payriff/apple_pay_button/<id>`, `payriff/google_pay_button/<id>`) for
+/// their taps.
 ///
 /// Arguments and replies are never logged: `encryptCard` carries card data,
-/// and the wallet replies carry the wallet tokens.
+/// the wallet replies carry the wallet tokens, and the attestation calls
+/// carry the request hash, the token, the keyId, the attestation object and
+/// the assertion (CONTRACT §21.8).
 abstract final class NativeBridge {
   /// The channel. Tests mock it with
   /// `TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -408,6 +476,216 @@ abstract final class NativeBridge {
       return await channel.invokeMethod<bool>('isSupported') ?? false;
     } on Object {
       return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Device attestation (CONTRACT §21.7). Dart decides what to attest, binds
+  // it, builds the headers and keeps the time limit; these are the platform
+  // calls only.
+
+  // A header value: visible ASCII, no spaces, at most 64 KiB (a Play
+  // Integrity token is a few kilobytes).
+  static final RegExp _headerSafe = RegExp(r'^[\x21-\x7E]{1,65536}$');
+
+  // A reason the plugin may give for a missing Play Integrity token
+  // (CONTRACT §21.4); the timeout and a missing project number are Dart's.
+  static final RegExp _playIntegrityReason = RegExp(
+    r'^(?:PLAY_SERVICES_UNAVAILABLE|PLAY_INTEGRITY_ERROR:(?:-?\d{1,9}|UNKNOWN))$',
+  );
+
+  static const PlayIntegrityReply _playIntegrityUnknown = PlayIntegrityFailure(
+    'PLAY_INTEGRITY_ERROR:UNKNOWN',
+  );
+
+  /// Android (CONTRACT §21.4): a Play Integrity token of the Standard API
+  /// for [requestHash], from the plugin's provider for [cloudProjectNumber].
+  /// The plugin prepares the provider when it has none (one per process and
+  /// project number, never two prepares at once) and, when the request
+  /// fails with `INTEGRITY_TOKEN_PROVIDER_INVALID`, prepares it again and
+  /// requests again, once. A token that cannot be a header value, a missing
+  /// plugin and any other failure give `PLAY_INTEGRITY_ERROR:UNKNOWN`. Never
+  /// throws.
+  static Future<PlayIntegrityReply> playIntegrityToken({
+    required int cloudProjectNumber,
+    required String requestHash,
+  }) async {
+    final Object? reply;
+    try {
+      reply = await channel.invokeMethod<Object?>(
+        'playIntegrityToken',
+        <String, Object?>{
+          'cloudProjectNumber': cloudProjectNumber,
+          'requestHash': requestHash,
+        },
+      );
+    } on Object {
+      return _playIntegrityUnknown;
+    }
+    if (reply is! Map) return _playIntegrityUnknown;
+    final Object? token = reply['token'];
+    if (token is String) {
+      return _headerSafe.hasMatch(token)
+          ? PlayIntegrityToken(token)
+          : _playIntegrityUnknown;
+    }
+    final Object? error = reply['error'];
+    if (error is String && _playIntegrityReason.hasMatch(error)) {
+      return PlayIntegrityFailure(error);
+    }
+    return _playIntegrityUnknown;
+  }
+
+  /// Android (CONTRACT §21.2, warm-up): prepares the plugin's Play Integrity
+  /// provider for [cloudProjectNumber] in the background, so that a later
+  /// [playIntegrityToken] waits less. Completes when the plugin is done;
+  /// never throws and reports nothing.
+  static Future<void> playIntegrityPrepare(int cloudProjectNumber) async {
+    try {
+      await channel.invokeMethod<Object?>(
+        'playIntegrityPrepare',
+        <String, Object?>{'cloudProjectNumber': cloudProjectNumber},
+      );
+    } on Object {
+      // Warming up never shows an error; the payment prepares again.
+    }
+  }
+
+  /// iOS (CONTRACT §21.5): `DCAppAttestService.shared.isSupported`, `false`
+  /// before iOS 14 and on the simulator. `null` when the plugin cannot
+  /// answer. Never throws.
+  static Future<bool?> appAttestIsSupported() async {
+    try {
+      return await channel.invokeMethod<bool>('appAttestIsSupported');
+    } on Object {
+      return null;
+    }
+  }
+
+  /// iOS: `DCAppAttestService.generateKey()`: the new key's keyId. Never
+  /// throws.
+  static Future<AppAttestReply<String>> appAttestGenerateKey() async {
+    final AppAttestReply<Object?> reply = await _appAttestCall(
+      'appAttestGenerateKey',
+      'keyId',
+    );
+    return switch (reply) {
+      AppAttestOk<Object?>(:final Object? value)
+          when value is String && _headerSafe.hasMatch(value) =>
+        AppAttestOk<String>(value),
+      AppAttestFailure<Object?>(:final int? dcErrorCode) =>
+        AppAttestFailure<String>(dcErrorCode),
+      _ => const AppAttestFailure<String>(),
+    };
+  }
+
+  /// iOS: `DCAppAttestService.attestKey(_:clientDataHash:)` for [keyId]: the
+  /// attestation object. Never throws.
+  static Future<AppAttestReply<Uint8List>> appAttestAttestKey({
+    required String keyId,
+    required Uint8List clientDataHash,
+  }) => _appAttestBytes('appAttestAttestKey', 'attestation', <String, Object?>{
+    'keyId': keyId,
+    'clientDataHash': clientDataHash,
+  });
+
+  /// iOS: `DCAppAttestService.generateAssertion(_:clientDataHash:)` for
+  /// [keyId]: the assertion. Never throws.
+  static Future<AppAttestReply<Uint8List>> appAttestGenerateAssertion({
+    required String keyId,
+    required Uint8List clientDataHash,
+  }) => _appAttestBytes(
+    'appAttestGenerateAssertion',
+    'assertion',
+    <String, Object?>{'keyId': keyId, 'clientDataHash': clientDataHash},
+  );
+
+  static Future<AppAttestReply<Uint8List>> _appAttestBytes(
+    String method,
+    String key,
+    Map<String, Object?> arguments,
+  ) async {
+    final AppAttestReply<Object?> reply = await _appAttestCall(
+      method,
+      key,
+      arguments,
+    );
+    return switch (reply) {
+      AppAttestOk<Object?>(:final Object? value)
+          when value is Uint8List && value.isNotEmpty =>
+        AppAttestOk<Uint8List>(value),
+      AppAttestFailure<Object?>(:final int? dcErrorCode) =>
+        AppAttestFailure<Uint8List>(dcErrorCode),
+      _ => const AppAttestFailure<Uint8List>(),
+    };
+  }
+
+  // A reply `{<key>: value}`, `{dcError: <raw value>}` or anything else (a
+  // failure that is not a `DCError`).
+  static Future<AppAttestReply<Object?>> _appAttestCall(
+    String method,
+    String key, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    final Object? reply;
+    try {
+      reply = await channel.invokeMethod<Object?>(method, arguments);
+    } on Object {
+      return const AppAttestFailure<Object?>();
+    }
+    if (reply is! Map) return const AppAttestFailure<Object?>();
+    if (reply.containsKey(key)) return AppAttestOk<Object?>(reply[key]);
+    final Object? code = reply['dcError'];
+    return AppAttestFailure<Object?>(
+      code is int && code >= -99999 && code <= 99999 ? code : null,
+    );
+  }
+
+  /// iOS: the keyId stored in the Keychain for [account] (the API host), or
+  /// `null` when there is none, it cannot be read or it is not a keyId.
+  /// Never throws.
+  static Future<String?> appAttestStoredKeyId(String account) async {
+    try {
+      final Object? reply = await channel.invokeMethod<Object?>(
+        'appAttestReadKeyId',
+        <String, Object?>{'account': account},
+      );
+      if (reply is Map) {
+        final Object? keyId = reply['keyId'];
+        if (keyId is String && _headerSafe.hasMatch(keyId)) return keyId;
+      }
+    } on Object {
+      // Read as no key: a new one is registered.
+    }
+    return null;
+  }
+
+  /// iOS: stores [keyId] in the Keychain for [account] (generic password,
+  /// service `com.payriff.sdk.app-attest`, this device only, after the first
+  /// unlock, not synchronized). `false` when it could not be stored. Never
+  /// throws.
+  static Future<bool> appAttestStoreKeyId(String account, String keyId) async {
+    try {
+      final Object? reply = await channel.invokeMethod<Object?>(
+        'appAttestStoreKeyId',
+        <String, Object?>{'account': account, 'keyId': keyId},
+      );
+      return reply is Map && reply['stored'] == true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// iOS: deletes the keyId stored for [account], only while it is still
+  /// [keyId], so a newer key is never removed. Never throws.
+  static Future<void> appAttestDeleteKeyId(String account, String keyId) async {
+    try {
+      await channel.invokeMethod<Object?>(
+        'appAttestDeleteKeyId',
+        <String, Object?>{'account': account, 'keyId': keyId},
+      );
+    } on Object {
+      // Nothing to do: the next attempt finds the key and Payriff decides.
     }
   }
 

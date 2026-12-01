@@ -17,6 +17,7 @@ import '../http_log.dart';
 import '../logger.dart';
 import '../request.dart';
 import 'card_clock.dart';
+import 'device_integrity.dart' show deviceCompromisedError;
 import 'tls_pins.dart';
 
 /// Timeout of a Client API GET.
@@ -119,6 +120,71 @@ Uint8List payBody(String encryptedMessage) => utf8.encode(
   }),
 );
 
+/// What `/pay` needs from device attestation (CONTRACT §21): fresh headers
+/// for every attempt and, on iOS, a new key when Payriff does not know the
+/// one that signed.
+abstract interface class PayAttestation {
+  /// The attestation headers of one `/pay` attempt, fresh for every attempt
+  /// (§21.1), the 429 and network retries included: a token or an assertion,
+  /// or the reason there is none. Completes within the attestation time
+  /// limit and never throws.
+  Future<Map<String, String>> headers();
+
+  /// Whether a 403 with code `14031` (an App Attest key Payriff does not
+  /// know) is answered with a new key and one more attempt (§21.6): iOS
+  /// only.
+  bool get renewsUnknownKey;
+
+  /// Forgets the stored key that signed the last attempt, so the next
+  /// attempt registers a new one (§21.6). Never throws.
+  Future<void> forgetKey();
+}
+
+/// CONTRACT §21.6: Payriff refused this device's attestation.
+const String attestationRefusedCode = '14030';
+
+/// CONTRACT §21.6: Payriff does not know the App Attest key.
+const String unknownAttestKeyCode = '14031';
+
+/// CONTRACT §21.6: Payriff requires attestation and the request had none.
+const String attestationRequiredCode = '14032';
+
+/// The envelope `code` of [body], or `null` when it has none.
+String? envelopeCodeOf(String body) {
+  if (body.trim().isEmpty) return null;
+  try {
+    final Object? decoded = jsonDecode(body);
+    if (decoded is Map<String, Object?>) {
+      final Object? code = decoded['code'];
+      return code is String ? code : null;
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
+/// CONTRACT §21.6: `failed(DEVICE_COMPROMISED)` for a `/pay` answer
+/// [httpStatus] with [code] (`14030`, or `14031` a second time on iOS),
+/// with the message of §16.16. Not retryable and not fatal: the order can
+/// still be paid on another device.
+PayriffError attestationRefusedError(int httpStatus, String code, String body) {
+  Object? message;
+  try {
+    final Object? decoded = jsonDecode(body);
+    if (decoded is Map<String, Object?>) message = decoded['message'];
+  } on FormatException {
+    message = null;
+  }
+  return PayriffError(
+    code: PayriffErrorCode.deviceCompromised,
+    message: deviceCompromisedError.message,
+    httpStatus: httpStatus,
+    payriffCode: code,
+    supportTicket: splitPayriffMessage(message).$2,
+  );
+}
+
 /// A random version-4 UUID from the platform CSPRNG.
 String newIdempotencyKey([math.Random? random]) {
   final math.Random rng = random ?? math.Random.secure();
@@ -188,18 +254,98 @@ final class ClientApi {
   /// retried with the same bytes and idempotency key, and so is one request
   /// that got no response. `x-secret-key` is sent only with a card's
   /// wrapped key, never with a wallet token (CONTRACT §17.7).
-  Future<Map<String, Object?>> pay(String orderId, PayRequest request) => _call(
-    'POST',
-    clientOrderPath(orderId, '/pay'),
-    body: request.body,
-    extraHeaders: <String, String>{
+  ///
+  /// With [attestation] (CONTRACT §21), every attempt carries fresh
+  /// attestation headers. Before the §16.3 mapping (§21.6): a 403 with code
+  /// `14030` is `DEVICE_COMPROMISED`; a 403 with `14031` gets, when
+  /// [attestation] renews keys (iOS), a new key and one more attempt with
+  /// the same bytes and idempotency key, and a second `14031` is
+  /// `DEVICE_COMPROMISED`; `14032` logs a warning. Anything else is mapped as
+  /// before.
+  Future<Map<String, Object?>> pay(
+    String orderId,
+    PayRequest request, {
+    PayAttestation? attestation,
+  }) async {
+    final Uri url = Uri.parse('$baseUrl${clientOrderPath(orderId, '/pay')}');
+    final String target = 'POST ${redactUrl(url.toString())}';
+    final Map<String, String> headers = <String, String>{
       'Content-Type': 'application/json',
       'x-secret-key': ?request.wrappedKey,
       'X-Idempotency-Key': request.idempotencyKey,
-    },
-    timeout: clientPostTimeout,
-    retryNoResponseOnce: true,
-  );
+    };
+    bool keyRenewed = false;
+    while (true) {
+      final (int status, String text) = await _exchange(
+        'POST',
+        url,
+        target,
+        body: request.body,
+        extraHeaders: headers,
+        timeout: clientPostTimeout,
+        retryNoResponseOnce: true,
+        attemptHeaders: attestation?.headers,
+      );
+      if (status == 403) {
+        final String? code = envelopeCodeOf(text);
+        if (code == attestationRefusedCode) {
+          throw PayriffException(attestationRefusedError(status, code!, text));
+        }
+        if (code == unknownAttestKeyCode &&
+            attestation != null &&
+            attestation.renewsUnknownKey) {
+          if (keyRenewed) {
+            throw PayriffException(
+              attestationRefusedError(status, code!, text),
+            );
+          }
+          keyRenewed = true;
+          _logger.info(
+            '$target: HTTP 403 ($unknownAttestKeyCode), retrying once with '
+            'a new App Attest key',
+          );
+          await attestation.forgetKey();
+          continue;
+        }
+        if (code == attestationRequiredCode) {
+          _logger.warning(
+            'Payriff requires device attestation for this payment '
+            '($attestationRequiredCode).',
+          );
+        }
+      }
+      return parseClientResponse(status, text);
+    }
+  }
+
+  /// CONTRACT §21.5: `POST /api/v3/client/orders/{orderId}/app-attest-key`
+  /// with `{"keyId":"…","attestation":"<standard base64>"}`: the headers of
+  /// every request plus `Content-Type`, but no `x-secret-key` and no
+  /// `X-Idempotency-Key`. Sent once, without retries. Returns the HTTP
+  /// status and the body; throws a [PayriffException] when no response
+  /// arrived.
+  Future<(int, String)> registerAppAttestKey(
+    String orderId, {
+    required String keyId,
+    required String attestation,
+  }) {
+    final Uri url = Uri.parse(
+      '$baseUrl${clientOrderPath(orderId, '/app-attest-key')}',
+    );
+    return _send(
+      'POST',
+      url,
+      'POST ${redactUrl(url.toString())}',
+      utf8.encode(
+        jsonEncode(<String, Object?>{
+          'keyId': keyId,
+          'attestation': attestation,
+        }),
+      ),
+      const <String, String>{'Content-Type': 'application/json'},
+      clientPostTimeout,
+    );
+  }
 
   /// Closes the HTTP client.
   void close() => _client.close();
@@ -207,27 +353,44 @@ final class ClientApi {
   Future<Map<String, Object?>> _call(
     String method,
     String path, {
-    Uint8List? body,
-    Map<String, String> extraHeaders = const <String, String>{},
     required Duration timeout,
-    bool retryNoResponseOnce = false,
   }) async {
     final Uri url = Uri.parse('$baseUrl$path');
     // CONTRACT §11: logged like any URL, so a long order id is shortened.
     final String target = '$method ${redactUrl(url.toString())}';
+    final (int status, String text) = await _exchange(
+      method,
+      url,
+      target,
+      timeout: timeout,
+    );
+    return parseClientResponse(status, text);
+  }
+
+  /// One call with its retries: a 429 is retried after [rateLimitBackoff],
+  /// and with [retryNoResponseOnce] one request that got no response is
+  /// sent again after [payNetworkRetryDelay]. [attemptHeaders] are asked
+  /// for before every attempt (CONTRACT §21: a fresh attestation each time).
+  /// Returns the last answer's status and body.
+  Future<(int, String)> _exchange(
+    String method,
+    Uri url,
+    String target, {
+    Uint8List? body,
+    Map<String, String> extraHeaders = const <String, String>{},
+    required Duration timeout,
+    bool retryNoResponseOnce = false,
+    Future<Map<String, String>> Function()? attemptHeaders,
+  }) async {
     int rateLimitRetries = 0;
     bool retriedNoResponse = false;
     while (true) {
+      final Map<String, String> headers = attemptHeaders == null
+          ? extraHeaders
+          : <String, String>{...extraHeaders, ...await attemptHeaders()};
       final (int, String) response;
       try {
-        response = await _send(
-          method,
-          url,
-          target,
-          body,
-          extraHeaders,
-          timeout,
-        );
+        response = await _send(method, url, target, body, headers, timeout);
       } on PayriffException catch (e) {
         // A pinning failure is not retried: nothing was sent, and the
         // same server would be refused again.
@@ -252,7 +415,7 @@ final class ClientApi {
         await _clock.sleep(wait);
         continue;
       }
-      return parseClientResponse(status, text);
+      return (status, text);
     }
   }
 
