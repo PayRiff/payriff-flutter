@@ -583,8 +583,9 @@ PayriffCardForm(
   masked and never offered to autofill, the keyboard neither corrects,
   suggests nor learns, screenshots and app-switcher snapshots are blocked
   while the form or the 3-D Secure sheet is shown (Android `FLAG_SECURE`, an
-  iOS cover while the app is inactive), and the values are cleared after a
-  final result and when the form is disposed.
+  iOS cover while the app is inactive, except behind the SDK's own Apple Pay
+  sheet, where it comes only if the app goes to the background), and the
+  values are cleared after a final result and when the form is disposed.
 - **3-D Secure website data**: when a payment that opened 3-D Secure pages
   ends, the SDK removes the cookies, storage and cache that those pages left
   in the app's WebView data, without delaying the result. Your app's own

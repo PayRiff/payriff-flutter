@@ -92,7 +92,7 @@ retrieveOrderForPayment({
 /// ```
 abstract final class Payriff {
   /// The version of this package.
-  static const String version = '1.1.0';
+  static const String version = '1.1.1';
 
   static PayriffConfig? _config;
 

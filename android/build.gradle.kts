@@ -7,7 +7,7 @@
 // WebView (§16.8), against webview_flutter_android and androidx.webkit, which
 // webview_flutter_android brings at run time.
 group = "com.payriff.flutter"
-version = "1.1.0"
+version = "1.1.1"
 
 buildscript {
     // CONTRACT §18.9: the lowest Kotlin Gradle plugin that builds the plugin, so it never pushes a

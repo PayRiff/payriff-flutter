@@ -8,8 +8,10 @@ import WebKit
 /// - `encryptCard` {card: bytes, spki: bytes} -> {encryptedMessage, wrappedKey} (Base64, §16.6)
 /// - `appId` -> the bundle identifier, for `X-Client-App-Id`
 /// - `setSecure` {secure: bool} -> nil. Reference-counted: while the count is above zero an
-///   opaque cover hides the app whenever it resigns active, so app-switcher snapshots show
-///   no card data (§16.0 item 4).
+///   opaque cover hides the app whenever it resigns active or enters the background, so
+///   app-switcher snapshots show no card data (§16.0 item 4). While the plugin's own Apple Pay
+///   sheet is up, resigning active (which the sheet itself causes) does not cover the app, so the
+///   page stays visible behind Apple's sheet; entering the background still does.
 /// - `openExternal` {url} -> bool, `UIApplication.open` after the §7.5 scheme checks.
 /// - `clearWebsiteData` {hosts, origins, urls} -> nil once WebKit is done: removes the default
 ///   data store's records (all types) of the sites a payment's 3-D Secure WebViews loaded (§9.1a).
@@ -66,6 +68,14 @@ public final class PayriffPlugin: NSObject, FlutterPlugin {
     center.addObserver(
       self, selector: #selector(appDidBecomeActive),
       name: UIScene.didActivateNotification, object: nil)
+    // The app-switcher snapshot is taken in the background: cover there too, also while the
+    // Apple Pay sheet is up (§16.0 item 4, revision 15).
+    center.addObserver(
+      self, selector: #selector(appDidEnterBackground),
+      name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(appDidEnterBackground),
+      name: UIScene.didEnterBackgroundNotification, object: nil)
   }
 
   deinit {
@@ -207,7 +217,23 @@ public final class PayriffPlugin: NSObject, FlutterPlugin {
     }
   }
 
+  /// Whether the plugin's Apple Pay sheet is on screen. Presenting it makes the app resign
+  /// active; covering the app then would hide the page behind Apple's sheet.
+  var applePaySheetIsUp: Bool {
+    guard let applePay else { return false }
+    return !applePay.finished
+  }
+
   @objc private func appWillResignActive() {
+    guard !applePaySheetIsUp else { return }
+    addCovers()
+  }
+
+  @objc private func appDidEnterBackground() {
+    addCovers()
+  }
+
+  private func addCovers() {
     guard secureCount > 0, covers.isEmpty else { return }
     for window in visibleWindows() {
       let cover = UIView(frame: window.bounds)

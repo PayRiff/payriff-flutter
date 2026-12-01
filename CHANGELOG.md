@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.1 - 2026-12-01
+
+### Fixed
+
+- iOS: the page no longer disappears behind the Apple Pay sheet. Showing
+  the sheet makes the app resign active, and the screen protection then
+  covered the whole app, so only a dark backdrop was left behind Apple's
+  sheet. While the plugin's Apple Pay sheet is up, resigning active no
+  longer covers the app; entering the background still does, so
+  app-switcher snapshots still show no card data.
+
 ## 1.1.0 - 2026-12-01
 
 Device attestation (CONTRACT revision 14), verified on Payriff's server.
