@@ -18,6 +18,7 @@ import '../strings.dart';
 import 'glyphs.dart';
 import 'presenter.dart';
 import 'style.dart';
+import 'three_ds_request_observer.dart';
 
 part 'three_ds_sheet.dart';
 

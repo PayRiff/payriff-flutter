@@ -51,7 +51,7 @@ minimum), but those versions are unsupported and untested.
 flutter pub add payriff
 ```
 
-Until 1.0.0, this adds the release candidate (`payriff: ^1.0.0-rc.8`).
+Until 1.0.0, this adds the release candidate (`payriff: ^1.0.0-rc.9`).
 
 Then complete the [platform setup](#platform-setup).
 
@@ -654,7 +654,9 @@ Once the card was sent the result is never `cancelled(userClosed)`: closing
 the 3-D Secure sheet (✕, a pull on the header, or the Android back gesture)
 asks "Close this window?", checks the status once and returns the final
 result, or `pending(notFinal)` while the payment may still complete. Closing
-never cancels the order.
+never cancels the order. Once the bank has sent its answer to Payriff, the
+sheet shows only its "Checking payment…" loader, and cannot be closed, until
+the status is known or polling ends.
 
 Only one payment runs at a time; a second call returns
 `failed(PAYMENT_IN_PROGRESS)`. The sheet is pushed on the root navigator, so

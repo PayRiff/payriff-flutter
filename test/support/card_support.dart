@@ -127,6 +127,10 @@ class NativeCalls {
   /// answers. [Duration.zero] answers at once.
   Duration? deviceCheckDelay = Duration.zero;
 
+  /// The reply of `observeThreeDsRequests` (CONTRACT §16.8); an [Exception]
+  /// is thrown instead.
+  Object? observeThreeDsRequestsReply = true;
+
   Future<void> _deviceCheckAnswer() {
     final Duration? delay = deviceCheckDelay;
     if (delay == null) return Completer<void>().future;
@@ -212,6 +216,12 @@ class NativeCalls {
             case 'googlePayLoad':
               final Object? reply = googlePayLoadReply;
               return reply is Future<Object?> ? await reply : reply;
+            case 'observeThreeDsRequests':
+              final Object? reply = observeThreeDsRequestsReply;
+              if (reply is Exception) throw reply;
+              return reply;
+            case 'stopObservingThreeDsRequests':
+              return null;
           }
           return null;
         });

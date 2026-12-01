@@ -2,18 +2,63 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:payriff/src/internal/ui/three_ds_request_observer.dart';
+import 'package:webview_flutter/webview_flutter.dart' show WebViewController;
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
-/// Installs a fresh fake WebView platform for each test.
+/// Installs a fresh fake WebView platform for each test, with its fake
+/// request observer (CONTRACT §16.8) in place of the plugin's.
 FakeWebViewPlatform installFakeWebView() {
   final FakeWebViewPlatform platform = FakeWebViewPlatform();
   WebViewPlatform.instance = platform;
+  debugPayriffThreeDsRequestObserver = platform.observer;
   return platform;
+}
+
+/// The Android request observer of the 3-D Secure sheet (CONTRACT §16.8,
+/// revision 13) in tests: installs unless [installable] is `false`, and
+/// plays the requests the plugin would report.
+class FakeThreeDsRequestObserver implements ThreeDsRequestObserver {
+  /// Whether [observe] succeeds.
+  bool installable = true;
+
+  /// The API base URL of each [observe] call, in order.
+  final List<String> observed = <String>[];
+
+  /// How many times [stop] was called.
+  int stops = 0;
+
+  ThreeDsRequestCallback? _onRequest;
+
+  /// Plays a request of the visible WebView, as the plugin reports it.
+  void request(String url, {bool isMainFrame = true}) =>
+      _onRequest!(url, isMainFrame: isMainFrame);
+
+  @override
+  Future<bool> observe(
+    WebViewController web, {
+    required String apiBaseUrl,
+    required ThreeDsRequestCallback onRequest,
+  }) async {
+    observed.add(apiBaseUrl);
+    if (!installable) return false;
+    _onRequest = onRequest;
+    return true;
+  }
+
+  @override
+  Future<void> stop(WebViewController web) async {
+    stops++;
+    _onRequest = null;
+  }
 }
 
 /// A fake WebView platform: records loads and exposes the navigation
 /// delegate's callbacks so tests can play a bank page's navigations.
 class FakeWebViewPlatform extends WebViewPlatform {
+  /// The request observer of the 3-D Secure sheet.
+  final FakeThreeDsRequestObserver observer = FakeThreeDsRequestObserver();
+
   /// The controllers created so far (one per sheet).
   final List<FakeWebViewController> controllers = <FakeWebViewController>[];
 

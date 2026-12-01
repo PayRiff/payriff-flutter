@@ -51,6 +51,11 @@ class _PayriffThreeDsSheetState extends State<PayriffThreeDsSheet>
   double _snapFrom = 0;
   int _dialogs = 0;
 
+  /// CONTRACT §16.8 (revision 13): the Android observer of the bank page's
+  /// requests; `null` until it was tried, `false` when it is unavailable.
+  final ThreeDsRequestObserver _observer = threeDsRequestObserver;
+  bool? _observing;
+
   ThreeDsSession get _session => widget.session;
 
   @override
@@ -67,9 +72,32 @@ class _PayriffThreeDsSheetState extends State<PayriffThreeDsSheet>
   void dispose() {
     _session.detach(this);
     _session.onSheetDismissed();
+    if (_observing ?? false) unawaited(_observer.stop(_web));
     unawaited(NativeBridge.setSecure(false));
     _snapBack.dispose();
     super.dispose();
+  }
+
+  /// CONTRACT §16.8 (revision 13): on Android, installs the observer of the
+  /// bank page's requests before a load, or renews it (webview_flutter may
+  /// have replaced the WebView's client). Android reports neither the bank's
+  /// POST to the gateway callback nor its redirect as a navigation. Without
+  /// the observer, the status is polled while the bank page shows.
+  Future<void> _observe() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    if (_observing == false) return;
+    final bool installed = await _observer.observe(
+      _web,
+      apiBaseUrl: _session.apiBaseUrl,
+      onRequest: _session.onObservedRequest,
+    );
+    if (!mounted) return;
+    if (installed) {
+      _observing = true;
+      return;
+    }
+    _observing = false;
+    _session.onRequestObserverUnavailable();
   }
 
   Future<bool> _configure() => _configureThreeDsWebView(
@@ -139,6 +167,8 @@ class _PayriffThreeDsSheetState extends State<PayriffThreeDsSheet>
       return;
     }
     _session.websiteData.record(request.url.toString());
+    await _observe();
+    if (!mounted) return;
     try {
       await request.loadInto(_web);
     } on Object catch (e) {
@@ -334,7 +364,15 @@ class _PayriffThreeDsSheetState extends State<PayriffThreeDsSheet>
           message: strings[PayriffStringKey.verifying],
         );
       case ThreeDsView.page:
-        break;
+        // CONTRACT §16.8 (revision 13): once the main frame requested or
+        // loaded the gateway callback, the WebView is not shown again in
+        // this step, so the page the callback redirects to never appears.
+        if (session.callbackSeen) {
+          return _BusyPanel(
+            style: style,
+            message: strings[PayriffStringKey.verifying],
+          );
+        }
     }
     if (session.pageLoadFailed) {
       return _MessagePanel(

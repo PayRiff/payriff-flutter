@@ -19,6 +19,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
+import io.flutter.plugins.webviewflutter.WebViewFlutterAndroidExternalApi
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -38,6 +39,9 @@ import java.util.concurrent.Executors
  *   name (§17.4)
  * - `googlePayIsReady` and `googlePayLoad`: the Google Pay API (§17.5, [GooglePay])
  * - `isSupported` -> bool: Android 7.0 (API 24) or later, for `Payriff.isSupported` (§18.8)
+ * - `observeThreeDsRequests` {id, apiHost} -> bool and `stopObservingThreeDsRequests` {id} -> null: the request
+ *   observer of the visible 3-D Secure WebView (§16.8, revision 13, [ThreeDsRequestObserver]), which calls
+ *   `threeDsRequest` {id, url, mainFrame} on the Dart side
  *
  * The platform view `payriff/google_pay_button` is Google's `PayButton` ([GooglePayButtonFactory],
  * §17.10).
@@ -52,9 +56,21 @@ class PayriffPlugin :
     PluginRegistry.ActivityResultListener {
     private var channel: MethodChannel? = null
     private var applicationContext: Context? = null
+    private var flutterBinding: FlutterPlugin.FlutterPluginBinding? = null
     private var activity: Activity? = null
     private var activityBinding: ActivityPluginBinding? = null
     private val googlePay = GooglePay()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** CONTRACT §16.8 (revision 13): its reports reach Dart on the main thread. */
+    private val threeDsRequests = ThreeDsRequestObserver { id, url, isMainFrame ->
+        mainHandler.post {
+            channel?.invokeMethod(
+                "threeDsRequest",
+                mapOf("id" to id, "url" to url, "mainFrame" to isMainFrame),
+            )
+        }
+    }
 
     /** Number of open `setSecure(true)` requests; protection is on while it is above zero. */
     private var secureCount = 0
@@ -64,6 +80,7 @@ class PayriffPlugin :
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         applicationContext = binding.applicationContext
+        flutterBinding = binding
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also {
             it.setMethodCallHandler(this)
         }
@@ -76,6 +93,8 @@ class PayriffPlugin :
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null)
         channel = null
+        threeDsRequests.stopAll()
+        flutterBinding = null
         secureCount = 0
         releaseWindow()
         applicationContext = null
@@ -163,7 +182,38 @@ class PayriffPlugin :
                     args?.get("request") as? String,
                     result,
                 )
+            "observeThreeDsRequests" ->
+                result.success(
+                    observeThreeDsRequests(
+                        (args?.get("id") as? Number)?.toLong(),
+                        args?.get("apiHost") as? String,
+                    ),
+                )
+            "stopObservingThreeDsRequests" -> {
+                (args?.get("id") as? Number)?.toLong()?.let(threeDsRequests::stop)
+                result.success(null)
+            }
             else -> result.notImplemented()
+        }
+    }
+
+    /**
+     * CONTRACT §16.8 (revision 13): the request observer on webview_flutter's WebView [id]. `false` when that
+     * WebView or its client cannot be reached; the Dart side then polls the status while the bank page shows.
+     */
+    private fun observeThreeDsRequests(id: Long?, apiHost: String?): Boolean {
+        if (id == null || apiHost.isNullOrEmpty()) return false
+        val binding = flutterBinding ?: return false
+        return try {
+            // The binding overload needs webview_flutter_android 4.13 and Flutter 3.44; this one exists in every 4.x.
+            @Suppress("DEPRECATION")
+            val webView = WebViewFlutterAndroidExternalApi.getWebView(binding.flutterEngine, id) ?: return false
+            threeDsRequests.observe(webView, id, apiHost)
+        } catch (e: Exception) {
+            false
+        } catch (e: LinkageError) {
+            // An app without the androidx.webkit or webview_flutter classes this needs.
+            false
         }
     }
 

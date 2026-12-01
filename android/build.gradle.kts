@@ -2,9 +2,11 @@
 // X-Client-App-Id, FLAG_SECURE screen protection, hardened external launches, the
 // removal of 3-D Secure website data (§9.1a), the root, hooking and debugger checks
 // (§16.16) and Google Pay (§17.5). Its one third-party runtime dependency is Google's
-// play-services-wallet, for the Google Pay API and its PayButton.
+// play-services-wallet, for the Google Pay API and its PayButton. It also observes the requests of
+// webview_flutter's 3-D Secure WebView (§16.8), against webview_flutter_android and androidx.webkit,
+// which webview_flutter_android brings at run time.
 group = "com.payriff.flutter"
-version = "1.0.0-rc.8"
+version = "1.0.0-rc.9"
 
 buildscript {
     // CONTRACT §18.9: the lowest Kotlin Gradle plugin that builds the plugin, so it never pushes a
@@ -72,5 +74,9 @@ dependencies {
     // CONTRACT §17.5. 19.5.0 rather than the newest, so the plugin never raises the version an
     // app or another plugin uses; the code also works with 20.x.
     implementation("com.google.android.gms:play-services-wallet:19.5.0")
+    // CONTRACT §16.8 (revision 13): WebViewCompat.getWebViewClient for the 3-D Secure request
+    // observer. Compile only: webview_flutter_android (^4.10.0) brings it at run time, 1.14.0 or
+    // newer, so the plugin never changes the version an app uses.
+    compileOnly("androidx.webkit:webkit:1.14.0")
     testImplementation("junit:junit:4.13.2")
 }

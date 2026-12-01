@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0-rc.9 - 2026-12-01
+
+### Fixed
+
+- On Android the 3-D Secure sheet stayed open after the bank step and
+  showed the merchant's return page (CONTRACT revision 13). The bank POSTs
+  its answer to Payriff's gateway callback, which redirects, and Android
+  reports neither as a navigation. The plugin now notices the callback in
+  `shouldInterceptRequest`, through a WebViewClient that wraps
+  webview_flutter's and passes every call on unchanged. Once the callback
+  is seen, on every platform, the sheet shows only the verifying loader
+  until it closes, with polling started at once; the close button and
+  swipe-down are off meanwhile. If that observer cannot be installed, the
+  status is checked every 3 s while the bank page shows.
+
 ## 1.0.0-rc.8 - 2026-12-01
 
 ### Changed

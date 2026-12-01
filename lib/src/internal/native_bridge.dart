@@ -81,8 +81,10 @@ final class GooglePayError extends GooglePayLoadResult {
 /// (CONTRACT §16.11): card encryption, the app id and name, screen
 /// protection, hardened external launches, the removal of 3-D Secure website
 /// data (§9.1a), the device integrity checks (§16.16), PassKit and the
-/// Google Pay API (§17), and the OS version check of `Payriff.isSupported`
-/// (§18.8). Nothing else in the SDK touches the channel; the
+/// Google Pay API (§17), the OS version check of `Payriff.isSupported`
+/// (§18.8), and the Android observer of the 3-D Secure WebView's requests
+/// (§16.8), whose reports come back on the same channel. Nothing else in
+/// the SDK touches the channel; the
 /// wallet buttons have their own channels (`payriff/apple_pay_button/<id>`,
 /// `payriff/google_pay_button/<id>`) for their taps.
 ///
@@ -409,9 +411,83 @@ abstract final class NativeBridge {
     }
   }
 
-  /// Forgets the cached app id and name (`Payriff.debugReset`).
+  // ---------------------------------------------------------------------
+  // The 3-D Secure request observer (CONTRACT §16.8, revision 13), Android
+
+  static final Map<int, void Function(String url, {required bool isMainFrame})>
+  _threeDsListeners =
+      <int, void Function(String url, {required bool isMainFrame})>{};
+  static bool _handlesCalls = false;
+
+  /// Asks the plugin to observe the requests of webview_flutter_android's
+  /// WebView [identifier] (`AndroidWebViewController.webViewIdentifier`):
+  /// every main-frame request, and subframe requests to the gateway callback
+  /// of the API on [apiHost], reach [onRequest]. Android reports neither the
+  /// bank's POST to the callback nor its redirect as a navigation. Called
+  /// again before each page load, so a WebView client that webview_flutter
+  /// replaced is wrapped again. `false` when the observer cannot be
+  /// installed: no plugin, an unknown WebView, or a WebView that cannot tell
+  /// its client. Never throws.
+  static Future<bool> observeThreeDsRequests(
+    int identifier, {
+    required String apiHost,
+    required void Function(String url, {required bool isMainFrame}) onRequest,
+  }) async {
+    _threeDsListeners[identifier] = onRequest;
+    if (!_handlesCalls) {
+      _handlesCalls = true;
+      channel.setMethodCallHandler(_handleCall);
+    }
+    bool installed = false;
+    try {
+      installed =
+          await channel.invokeMethod<bool>(
+            'observeThreeDsRequests',
+            <String, Object?>{'id': identifier, 'apiHost': apiHost},
+          ) ??
+          false;
+    } on Object {
+      installed = false;
+    }
+    if (!installed) _threeDsListeners.remove(identifier);
+    return installed;
+  }
+
+  /// Stops observing the WebView [identifier]; the plugin puts
+  /// webview_flutter's own client back. Never throws.
+  static Future<void> stopObservingThreeDsRequests(int identifier) async {
+    _threeDsListeners.remove(identifier);
+    try {
+      await channel.invokeMethod<void>(
+        'stopObservingThreeDsRequests',
+        <String, Object?>{'id': identifier},
+      );
+    } on Object {
+      // The WebView goes away with the sheet anyway.
+    }
+  }
+
+  /// Calls from the plugin: `threeDsRequest` {id, url, mainFrame}.
+  static Future<Object?> _handleCall(MethodCall call) async {
+    if (call.method != 'threeDsRequest') {
+      throw MissingPluginException('No handler for ${call.method}');
+    }
+    final Object? arguments = call.arguments;
+    if (arguments is! Map) return null;
+    final Object? id = arguments['id'];
+    final Object? url = arguments['url'];
+    final Object? mainFrame = arguments['mainFrame'];
+    if (id is int && url is String && mainFrame is bool) {
+      _threeDsListeners[id]?.call(url, isMainFrame: mainFrame);
+    }
+    return null;
+  }
+
+  /// Forgets the cached app id and name, and the 3-D Secure request
+  /// listeners (`Payriff.debugReset`).
   static void resetCache() {
     _appId = null;
     _appName = null;
+    _threeDsListeners.clear();
   }
 }

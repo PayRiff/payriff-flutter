@@ -34,6 +34,10 @@ const Duration cardPollInterval = Duration(milliseconds: 2500);
 /// Status polling timeout.
 const Duration cardPollTimeout = Duration(seconds: 120);
 
+/// The status check interval while the bank page shows, when the Android
+/// request observer could not be installed (CONTRACT §16.8, revision 13).
+const Duration threeDsPagePollInterval = Duration(seconds: 3);
+
 /// How long the hidden 3-D Secure Method WebViews may take to load their
 /// first page before `/three-ds` is called (CONTRACT §19.1 step 2).
 const Duration threeDsMethodLoadTimeout = Duration(seconds: 10);
@@ -204,11 +208,22 @@ final class ThreeDsSession extends ChangeNotifier {
   bool _finished = false;
   bool _closedBySdk = false;
   bool _disposed = false;
+
+  /// The main frame requested or loaded the gateway callback on this page
+  /// (CONTRACT §16.8, revision 13).
+  bool _callbackSeen = false;
+
+  /// The Android request observer could not be installed (CONTRACT §16.8,
+  /// revision 13).
+  bool _observerUnavailable = false;
+  bool _pollWhilePageShowsAsked = false;
   final StreamController<void> _callbackLoaded =
       StreamController<void>.broadcast(sync: true);
   final StreamController<void> _finish = StreamController<void>.broadcast(
     sync: true,
   );
+  final StreamController<void> _pollWhilePageShows =
+      StreamController<void>.broadcast(sync: true);
   final Completer<void> _closeRequested = Completer<void>();
 
   /// What the sheet shows.
@@ -230,12 +245,33 @@ final class ThreeDsSession extends ChangeNotifier {
   /// Whether the bank page has finished loading at least once.
   bool get pageLoaded => _pageLoaded;
 
-  /// Fires when a gateway callback page has loaded (or failed to load).
+  /// Fires when the gateway callback was requested or loaded, in the main
+  /// frame or a subframe (or failed to load): status polling starts.
   Stream<void> get callbackLoaded => _callbackLoaded.stream;
 
   /// Fires when the first main-frame navigation after the callback ended the
   /// flow.
   Stream<void> get finished => _finish.stream;
+
+  /// Whether the main frame requested or loaded the gateway callback on this
+  /// page (CONTRACT §16.8, revision 13). The sheet then shows the verifying
+  /// loader, and the WebView is not shown again in this step, so the page the
+  /// callback redirects to never appears.
+  bool get callbackSeen => _callbackSeen;
+
+  /// Whether the customer sees the bank page: it is shown, the step has not
+  /// ended and no gateway callback was seen yet.
+  bool get showsBankPage =>
+      _view == ThreeDsView.page &&
+      !_finished &&
+      !_callbackSeen &&
+      !_closeRequested.isCompleted;
+
+  /// Fires once per page, at its first load, when the Android request
+  /// observer could not be installed: the status is then polled while the
+  /// bank page shows, so a final status still ends the step (CONTRACT §16.8,
+  /// revision 13).
+  Stream<void> get pollWhilePageShows => _pollWhilePageShows.stream;
 
   /// Completes when the customer closed the sheet (confirmed), or the sheet
   /// disappeared without the SDK closing it.
@@ -244,8 +280,10 @@ final class ThreeDsSession extends ChangeNotifier {
   /// Whether [closeRequested] has completed.
   bool get isCloseRequested => _closeRequested.isCompleted;
 
-  /// Whether the customer may close the sheet now.
-  bool get canClose => _view != ThreeDsView.verifying && !_finished;
+  /// Whether the customer may close the sheet now: not while the status is
+  /// resolved behind the verifying loader.
+  bool get canClose =>
+      _view != ThreeDsView.verifying && !_callbackSeen && !_finished;
 
   /// The sheet attaches itself.
   void attach(ThreeDsHost host) {
@@ -270,6 +308,8 @@ final class ThreeDsSession extends ChangeNotifier {
     _pageLoadFailed = false;
     _pageLoaded = false;
     _finished = false;
+    _callbackSeen = false;
+    _pollWhilePageShowsAsked = false;
     _logger.info('3-D Secure page: $request');
     _notify();
     _host?.load(request);
@@ -336,8 +376,11 @@ final class ThreeDsSession extends ChangeNotifier {
     _logger.debug('3DS navigation ${redactUrl(url)}: ${action.name}');
     switch (action) {
       case ThreeDsNavigationAction.allow:
+        websiteData.record(url);
+        return NavigationDecision.navigate;
       case ThreeDsNavigationAction.allowCallback:
         websiteData.record(url);
+        _onMainFrameCallback(url, 'requested');
         return NavigationDecision.navigate;
       case ThreeDsNavigationAction.finish:
         _onFinish();
@@ -362,7 +405,9 @@ final class ThreeDsSession extends ChangeNotifier {
       url,
       isMainFrame: true,
     );
-    if (action == ThreeDsNavigationAction.finish && wasArmed) {
+    if (action == ThreeDsNavigationAction.allowCallback) {
+      _onMainFrameCallback(url, 'started');
+    } else if (action == ThreeDsNavigationAction.finish && wasArmed) {
       _host?.stopLoading();
       _onFinish();
     } else if (action == ThreeDsNavigationAction.block) {
@@ -382,8 +427,49 @@ final class ThreeDsSession extends ChangeNotifier {
     if (!isBlankPageUrl(url)) {
       _pageLoaded = true;
       _notify();
+      _askToPollWhilePageShows();
     }
-    if (_policy.isGatewayCallback(url)) _onCallbackLoaded('loaded');
+    if (_policy.isGatewayCallback(url)) _onMainFrameCallback(url, 'loaded');
+  }
+
+  /// A request of the visible WebView seen by the Android request observer
+  /// (CONTRACT §16.8, revision 13): every main-frame request, and subframe
+  /// requests to the gateway callback. Android reports neither the bank's
+  /// POST to the callback nor its redirect as a navigation. A main-frame
+  /// request to the callback arms the navigation rules, switches to the
+  /// verifying loader and starts polling; a subframe one starts polling
+  /// only. Main-frame URLs are recorded for the website data (§9.1a).
+  void onObservedRequest(String url, {required bool isMainFrame}) {
+    if (isMainFrame) websiteData.record(url);
+    if (_finished || _view != ThreeDsView.page) return;
+    if (!_policy.isGatewayCallback(url)) return;
+    if (isMainFrame) {
+      _onMainFrameCallback(url, 'requested');
+    } else {
+      _onCallbackLoaded('requested in a subframe');
+    }
+  }
+
+  /// The sheet could not install the Android request observer (CONTRACT
+  /// §16.8, revision 13): from the bank page's first load the status is
+  /// polled while the page shows.
+  void onRequestObserverUnavailable() {
+    if (_observerUnavailable) return;
+    _observerUnavailable = true;
+    _logger.warning(
+      'The 3-D Secure request observer is unavailable: the status is '
+      'checked while the bank page shows',
+    );
+    _askToPollWhilePageShows();
+  }
+
+  void _askToPollWhilePageShows() {
+    if (!_observerUnavailable || !_pageLoaded || _pollWhilePageShowsAsked) {
+      return;
+    }
+    if (!showsBankPage) return;
+    _pollWhilePageShowsAsked = true;
+    if (!_pollWhilePageShows.isClosed) _pollWhilePageShows.add(null);
   }
 
   /// `onWebResourceError` of the visible WebView.
@@ -394,7 +480,7 @@ final class ThreeDsSession extends ChangeNotifier {
     if (url != null && _policy.isGatewayCallback(url)) {
       // The request carrying the bank's answer was sent; the status says
       // whether it arrived.
-      _onCallbackLoaded('load error ${error.errorCode}');
+      _onMainFrameCallback(url, 'load error ${error.errorCode}');
       return;
     }
     // Errors that follow a cancelled load do not count (CONTRACT §9.4).
@@ -465,6 +551,22 @@ final class ThreeDsSession extends ChangeNotifier {
     if (!_callbackLoaded.isClosed) _callbackLoaded.add(null);
   }
 
+  /// CONTRACT §16.8 (revision 13): the main frame requested or loaded the
+  /// gateway callback [url], through the navigation decision, a page event
+  /// or the Android request observer. The navigation rules are armed, the
+  /// sheet switches to the verifying loader at once (the WebView is not
+  /// shown again in this step), and status polling starts. The next
+  /// main-frame navigation still ends the flow.
+  void _onMainFrameCallback(String url, String signal) {
+    _policy.decide(url, isMainFrame: true);
+    if (!_callbackSeen) {
+      _callbackSeen = true;
+      _host?.dismissDialogs();
+      _notify();
+    }
+    _onCallbackLoaded(signal);
+  }
+
   void _onFinish() {
     if (_finished) return;
     _finished = true;
@@ -490,6 +592,7 @@ final class ThreeDsSession extends ChangeNotifier {
     _disposed = true;
     unawaited(_callbackLoaded.close());
     unawaited(_finish.close());
+    unawaited(_pollWhilePageShows.close());
     super.dispose();
   }
 }
@@ -914,13 +1017,29 @@ final class CardPayment {
     session.showPage(request);
     final Completer<PayriffResult> done = Completer<PayriffResult>();
     _Poll? poll;
+    // CONTRACT §16.8 (revision 13): without the Android request observer.
+    bool pagePollStarted = false;
+    bool pagePollStopped = false;
     void startPolling() {
       if (poll != null) return;
+      pagePollStopped = true;
       final _Poll started = _startPoll();
       poll = started;
       unawaited(
         started.result.then((PayriffResult r) {
           if (!done.isCompleted) done.complete(r);
+        }),
+      );
+    }
+
+    void pollWhilePageShows() {
+      if (poll != null || pagePollStarted) return;
+      pagePollStarted = true;
+      unawaited(
+        _pollWhilePageShows(session, () => pagePollStopped).then((
+          PayriffResult? r,
+        ) {
+          if (r != null && !done.isCompleted) done.complete(r);
         }),
       );
     }
@@ -933,11 +1052,13 @@ final class CardPayment {
             _closeSheet();
             startPolling();
           }),
+          session.pollWhilePageShows.listen((_) => pollWhilePageShows()),
         ];
     unawaited(
       session.closeRequested.then((_) {
         if (done.isCompleted) return;
         poll?.cancel();
+        pagePollStopped = true;
         done.complete(_closePath());
       }),
     );
@@ -948,6 +1069,23 @@ final class CardPayment {
         unawaited(s.cancel());
       }
       poll?.cancel();
+      pagePollStopped = true;
+    }
+  }
+
+  /// CONTRACT §16.8 (revision 13): without the Android request observer, a
+  /// status check every [threeDsPagePollInterval] while [session] shows the
+  /// bank page. Completes with the result of a final status, or with `null`
+  /// once the page no longer shows or [stopped] says so.
+  Future<PayriffResult?> _pollWhilePageShows(
+    ThreeDsSession session,
+    bool Function() stopped,
+  ) async {
+    while (true) {
+      await clock.sleep(threeDsPagePollInterval);
+      if (stopped() || !session.showsBankPage) return null;
+      final PayriffResult? result = await _singleCheck();
+      if (result != null) return result;
     }
   }
 
