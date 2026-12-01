@@ -272,7 +272,7 @@ void main() {
         _json(googlePayAllowedPaymentMethods(order, config)),
         _json(request!['allowedPaymentMethods']),
       );
-      // What the button's platform view gets.
+      // What a standalone button's platform view gets.
       expect(
         jsonDecode(
           googlePayButtonParams(
@@ -287,6 +287,14 @@ void main() {
               as String,
         ),
         expected['buttonAllowedPaymentMethods'],
+      );
+      // CONTRACT §20.3 (revision 12): the payment view's button has the
+      // isReadyToPayRequest's methods, the same for every order.
+      expect(
+        _json(googlePayViewButtonAllowedPaymentMethods()),
+        (expected['isReadyToPayRequest']!
+            as Map<String, Object?>)['allowedPaymentMethods'],
+        reason: '${c['name']}',
       );
     }
   });
@@ -852,31 +860,29 @@ void main() {
     }
   });
 
-  group('viewReveal: the order and the wallet decision are applied together '
-      '(CONTRACT §20.3)', () {
+  group('viewReveal: the wallet button does not wait for the order '
+      '(CONTRACT §20.3, revision 12)', () {
     final Map<String, Object?> section =
         _v['viewReveal']! as Map<String, Object?>;
+    final int waitMs = section['waitMs']! as int;
     // Each view caches the app id in its test's zone.
     setUp(Payriff.debugReset);
     tearDown(Payriff.debugReset);
 
-    test('the wait and the availability line', () {
-      expect(
-        walletDeviceCheckWait,
-        Duration(milliseconds: section['waitMs']! as int),
-      );
+    test('the window for a late answer and the availability line', () {
+      expect(walletDeviceCheckWait, Duration(milliseconds: waitMs));
       expect(
         walletDecisionLine(WalletKind.googlePay, walletDeviceCheckLate),
         'Google Pay offered: false (the device check did not answer in time)',
       );
     });
 
-    // When the order read answers, counted from the view's first frame. The
-    // device check answers deviceAnswerMs from then.
+    // The order read answers orderMs after the view's first frame; every
+    // time of the vectors counts from then.
     const int orderMs = 500;
-    // The plugin's channel answers asynchronously on both platforms, so
-    // Flutter on iOS waits like Android (the vectors' iOS note is about
-    // the native iOS SDK, whose canMakePayments is synchronous).
+    // The plugin's channel answers asynchronously on both platforms, so the
+    // cases run on Flutter's iOS as on Android (the vectors' iOS note is
+    // about the native iOS SDK).
     for (final (TargetPlatform platform, WalletKind kind, String check)
         in <(TargetPlatform, WalletKind, String)>[
           (TargetPlatform.android, WalletKind.googlePay, 'googlePayIsReady'),
@@ -888,9 +894,13 @@ void main() {
               c['expect']! as Map<String, Object?>;
           final bool configured = c['walletConfigured']! as bool;
           final bool loadFails = c['loadFails']! as bool;
-          final bool walletShown = expected['walletShown']! as bool;
           final int? answerMs = c['deviceAnswerMs'] as int?;
           final bool canPay = c['deviceAnswer'] as bool? ?? false;
+          final int? shownAt = expected['walletShownAtMs'] as int?;
+          final int? enabledAt = expected['walletEnabledAtMs'] as int?;
+          final int? hiddenAt = expected['walletHiddenAtMs'] as int?;
+          // The order is never held for the device check.
+          expect(expected['orderAppliedAfterMs'], 0);
           final NativeCalls native = NativeCalls()
             ..deviceCheckDelay = answerMs == null
                 ? null
@@ -954,33 +964,85 @@ void main() {
           expect(backend.requests, hasLength(1));
           expect(backend.ordersAnswered, 0);
 
+          final Finder button = find.byKey(paymentViewWalletButtonKey);
           bool applied() => loadFails
               ? find.byKey(paymentViewErrorKey).evaluate().isNotEmpty
               : find.text('Pay 10.50 AZN').evaluate().isNotEmpty;
-          final int appliedAt = orderMs + (expected['appliedAfterMs']! as int);
-          await tester.pump(Duration(milliseconds: appliedAt - 1));
-          expect(backend.ordersAnswered, appliedAt - 1 < orderMs ? 0 : 1);
-          expect(applied(), isFalse);
-          expect(find.byKey(paymentViewWalletButtonKey), findsNothing);
-          expect(events, isEmpty);
+          // Just before and at every change, and long after the window.
+          final List<int> moments = <int>{
+            for (final int at in <int>[
+              0,
+              waitMs,
+              ?answerMs,
+              ?shownAt,
+              ?enabledAt,
+              ?hiddenAt,
+            ]) ...<int>[at - 1, at],
+            3 * waitMs,
+          }.where((int at) => orderMs + at > 0).toList()..sort();
+          int now = 0;
+          Rect? place;
+          for (final int at in moments) {
+            await tester.pump(Duration(milliseconds: orderMs + at - now));
+            now = orderMs + at;
+            final String reason = '${c['name']}, ${at}ms';
+            final bool shown =
+                shownAt != null &&
+                at >= shownAt &&
+                (hiddenAt == null || at < hiddenAt);
+            final bool enabled = shown && enabledAt != null && at >= enabledAt;
+            expect(
+              button,
+              shown ? findsOneWidget : findsNothing,
+              reason: reason,
+            );
+            // The default placement: the divider shows with the button.
+            expect(
+              find.byKey(paymentViewWalletDividerKey),
+              shown ? findsOneWidget : findsNothing,
+              reason: reason,
+            );
+            if (shown) {
+              // Disabled at 50% until the order is applied, like Pay.
+              expect(
+                tester
+                    .widget<Opacity>(
+                      find.descendant(
+                        of: button,
+                        matching: find.byType(Opacity),
+                      ),
+                    )
+                    .opacity,
+                enabled ? 1 : 0.5,
+                reason: reason,
+              );
+              expect(
+                tester
+                    .widget<IgnorePointer>(
+                      find.descendant(
+                        of: button,
+                        matching: find.byType(IgnorePointer),
+                      ),
+                    )
+                    .ignoring,
+                !enabled,
+                reason: reason,
+              );
+              // In its place from the first frame: no slide.
+              final Rect rect = tester.getRect(button);
+              expect(rect, place ??= rect, reason: reason);
+            }
+            // The order is applied the moment it arrives, with its callback.
+            expect(applied(), at >= 0, reason: reason);
+            expect(
+              events,
+              at >= 0 ? <String>[loadFails ? 'loadFailed' : 'loaded'] : isEmpty,
+              reason: reason,
+            );
+          }
 
-          // One update: the order, the decision, then the callback.
-          await tester.pump(const Duration(milliseconds: 1));
-          expect(applied(), isTrue);
-          expect(
-            find.byKey(paymentViewWalletButtonKey),
-            walletShown ? findsOneWidget : findsNothing,
-          );
-          expect(events, <String>[loadFails ? 'loadFailed' : 'loaded']);
-
-          // Nothing changes later for this order, whenever the check answers.
-          await tester.pump(const Duration(seconds: 3));
-          expect(
-            find.byKey(paymentViewWalletButtonKey),
-            walletShown ? findsOneWidget : findsNothing,
-          );
-          expect(views.created, hasLength(walletShown ? 1 : 0));
-          expect(events, hasLength(1));
+          // One native button at most: never rebuilt when the order arrives.
+          expect(views.created, hasLength(shownAt == null ? 0 : 1));
           final List<String> lines = logs
               .where((String l) => l.startsWith('${kind.label} offered:'))
               .toList();
@@ -990,13 +1052,12 @@ void main() {
             expect(lines, hasLength(1));
             expect(
               lines.single,
-              startsWith('${kind.label} offered: $walletShown'),
+              startsWith('${kind.label} offered: ${enabledAt != null}'),
             );
-            if (configured && c['orderOffered'] == true && !walletShown) {
+            if (configured && c['orderOffered'] == true && enabledAt == null) {
               expect(
                 lines.single,
-                answerMs == null ||
-                        answerMs > walletDeviceCheckWait.inMilliseconds
+                answerMs == null || answerMs > waitMs
                     ? '${kind.label} offered: false ($walletDeviceCheckLate)'
                     : walletDecisionLine(kind, walletDeviceProblem(kind)),
               );

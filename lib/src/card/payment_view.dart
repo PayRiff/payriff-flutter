@@ -221,11 +221,13 @@ List<PaymentViewSlot> paymentViewPlan({
 /// divider. The app's configuration decides, on the wallet's own platform
 /// only; the order's `paymentMethods` are not checked (CONTRACT §17.3,
 /// revision 10). Without a wallet, the view looks exactly as above. The
-/// view asks the device when it appears and shows the button together with
-/// the loaded order, in its place and without animation; it waits for the
-/// device's answer at most 1 s after the order arrived, else shows the order
-/// without the wallet. Unless its style sets a height, the button is as high
-/// as Pay, at every text size.
+/// view asks the device when it appears and shows the button in its place,
+/// without animation, as soon as the device can pay: disabled at 50% until
+/// the order arrives, then usable, or hidden again when the order cannot be
+/// paid with the wallet or does not load. The order is never held for the
+/// device's answer, and an answer more than 1 s after the order is ignored.
+/// Unless its style sets a height, the button is as high as Pay, at every
+/// text size.
 /// A wallet payment's result goes to [onResult] like a card payment's;
 /// closing the wallet's sheet without paying reports nothing, so the
 /// customer can try again or pay by card. While any payment runs, the form
@@ -310,7 +312,7 @@ class PayriffPaymentView extends StatefulWidget {
   /// Called after every successful read of the order by the view (when it
   /// appears, and again for a new `orderId` or `clientSecret`), also when
   /// the order cannot be paid by card. It comes right after the view shows
-  /// the order, with the wallet button when the wallet is offered.
+  /// the order, which is never held for the wallet's device check.
   final ValueChanged<PayriffClientOrder>? onOrderLoaded;
 
   /// Called when the view gets no order: the order could not be read, or
@@ -343,9 +345,26 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
   bool _deviceRefused = false;
   bool _paying = false;
 
-  /// CONTRACT §17.3: the wallet offered for the loaded order, once decided;
-  /// `null` hides the wallet button and the divider.
-  WalletKind? _wallet;
+  /// The device integrity check of this load passed (CONTRACT §16.16).
+  bool _integrityPassed = false;
+
+  /// CONTRACT §20.3: the device check's answer for this load (§17.3 item
+  /// 4); `null` while it has not answered, when it was not asked, or when
+  /// it came too late for the order.
+  bool? _deviceCanPay;
+
+  /// The loaded order passes CONTRACT §17.3 items 1 and 3 for the
+  /// platform's wallet.
+  bool _orderOffersWallet = false;
+
+  /// Runs [walletDeviceCheckWait] from the arrival of an order that only
+  /// lacks the device check's answer: within it, a yes still shows the
+  /// wallet button (CONTRACT §20.3).
+  Timer? _deviceCheckWindow;
+
+  /// The device check did not answer within [_deviceCheckWindow]: a later
+  /// answer is ignored for this order.
+  bool _deviceCheckLate = false;
 
   /// A failure that ends this view's order (fatal, or a refused device) was
   /// passed to `onResult`.
@@ -353,6 +372,19 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
 
   /// Bumped for every order load, so a stale answer is dropped.
   int _loadGeneration = 0;
+
+  /// CONTRACT §20.3: the wallet whose button and divider show, or `null`.
+  /// They show once the device integrity check and the device check passed,
+  /// disabled until the order is applied. Then an order that passes §17.3
+  /// items 1 and 3 keeps them, and any other order or a failed read hides
+  /// them.
+  WalletKind? get _wallet {
+    if (!_integrityPassed || _deviceRefused || _deviceCanPay != true) {
+      return null;
+    }
+    if (!_loading && !_orderOffersWallet) return null;
+    return platformWallet;
+  }
 
   bool get _payable =>
       !_loading &&
@@ -364,10 +396,11 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
   bool get _canPay =>
       _payable && _card.isComplete && !_paying && !_card.isProcessing;
 
-  /// CONTRACT §17.9: the wallet button is disabled while any payment runs,
-  /// and once the order was paid or ended.
+  /// CONTRACT §17.9, §20.3: the wallet button is disabled until the order is
+  /// applied, while any payment runs, and once the order was paid or ended.
   bool get _walletEnabled =>
       _wallet != null &&
+      !_loading &&
       !_paying &&
       !_card.isProcessing &&
       !_finished &&
@@ -393,6 +426,7 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
   @override
   void dispose() {
     _loadGeneration++;
+    _deviceCheckWindow?.cancel();
     _card.dispose();
     super.dispose();
   }
@@ -407,19 +441,23 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
     _error = null;
     _finished = false;
     _deviceRefused = false;
-    _wallet = null;
     _loading = true;
+    _integrityPassed = false;
+    _deviceCanPay = null;
+    _orderOffersWallet = false;
+    _deviceCheckLate = false;
+    _deviceCheckWindow?.cancel();
     final PayriffConfig? config = Payriff.config;
+    final SdkLogger logger = sdkLoggerFor(config);
     final WalletKind? kind = platformWallet;
-    final Future<bool>? deviceCanPay =
-        kind != null &&
-            config != null &&
-            walletConfigProblem(config, kind) == null
-        ? walletDeviceCanPay(kind, config)
-        : null;
+    if (kind != null &&
+        config != null &&
+        walletConfigProblem(config, kind) == null) {
+      unawaited(_checkDevice(generation, kind, config, logger));
+    }
     final PayriffError? refused = await deviceIntegrityError(
       allowCompromisedDevices: config?.allowCompromisedDevices ?? false,
-      logger: sdkLoggerFor(config),
+      logger: logger,
       point: 'payment view',
     );
     if (!mounted || generation != _loadGeneration) return;
@@ -433,15 +471,45 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
       _reportOnce(refused);
       return;
     }
-    await _loadOrder(generation, config, deviceCanPay);
+    // CONTRACT §20.3: a device that can pay shows the wallet button now,
+    // disabled until the order is applied.
+    setState(() => _integrityPassed = true);
+    await _loadOrder(generation, config, logger);
   }
 
-  /// Reads the order and applies it together with the wallet decision, in
-  /// one update (CONTRACT §20.3); the callbacks follow.
+  /// CONTRACT §17.3 item 4, asked when the view appears (§20.3). A yes shows
+  /// the wallet button once the integrity check passed, also after the
+  /// order arrived, up to [walletDeviceCheckWait] later; a later answer is
+  /// ignored. An answer within that window gives the order's availability
+  /// line.
+  Future<void> _checkDevice(
+    int generation,
+    WalletKind kind,
+    PayriffConfig config,
+    SdkLogger logger,
+  ) async {
+    final bool canPay = await walletDeviceCanPay(kind, config);
+    if (!mounted || generation != _loadGeneration || _deviceCheckLate) return;
+    final bool inWindow = _deviceCheckWindow?.isActive ?? false;
+    _deviceCheckWindow?.cancel();
+    setState(() => _deviceCanPay = canPay);
+    if (inWindow) {
+      logger.debug(
+        walletDecisionLine(kind, canPay ? null : walletDeviceProblem(kind)),
+      );
+    }
+  }
+
+  /// Reads the order and applies it as soon as it arrives, never held for
+  /// the device check (CONTRACT §20.3); the callbacks follow. An order that
+  /// passes §17.3 items 1 and 3 enables the wallet button, or waits up to
+  /// [walletDeviceCheckWait] for the device check to show it; any other
+  /// order, or a failed read, hides it. Logs the availability line once per
+  /// order: now, or when the device check answers, or when it is too late.
   Future<void> _loadOrder(
     int generation,
     PayriffConfig? config,
-    Future<bool>? deviceCanPay,
+    SdkLogger logger,
   ) async {
     PayriffClientOrder? order;
     PayriffError? error;
@@ -459,16 +527,34 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
       );
     }
     if (!mounted || generation != _loadGeneration) return;
-    final WalletKind? wallet = order == null
+    final WalletKind? kind = platformWallet;
+    final String? problem = order == null || kind == null
         ? null
-        : await _decideWallet(order, config, deviceCanPay);
-    if (!mounted || generation != _loadGeneration) return;
+        : walletOfferProblem(kind, order, config);
     setState(() {
       _loading = false;
       _order = order;
-      _wallet = wallet;
+      _orderOffersWallet = order != null && kind != null && problem == null;
       if (error != null) _error = error;
     });
+    if (order != null && kind != null) {
+      final bool? canPay = _deviceCanPay;
+      if (problem == null && canPay == null) {
+        // The check started with the view, as the configuration is valid.
+        _deviceCheckWindow = Timer(walletDeviceCheckWait, () {
+          if (!mounted || generation != _loadGeneration) return;
+          _deviceCheckLate = true;
+          logger.debug(walletDecisionLine(kind, walletDeviceCheckLate));
+        });
+      } else {
+        logger.debug(
+          walletDecisionLine(
+            kind,
+            problem ?? (canPay == true ? null : walletDeviceProblem(kind)),
+          ),
+        );
+      }
+    }
     // CONTRACT §18.5, §20.3: right after the order is applied, after every
     // read, and for every read that failed.
     if (error != null) {
@@ -476,36 +562,6 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
       if (error.isFatal) _reportOnce(error);
     }
     if (order != null) widget.onOrderLoaded?.call(order);
-  }
-
-  /// CONTRACT §17.3 for the loaded [order]; the device integrity check
-  /// passed when the view appeared. An order that passes the configuration
-  /// and order checks waits for [deviceCanPay], at most
-  /// [walletDeviceCheckWait] (§20.3); a later answer counts as `false` for
-  /// this order. Any other order is decided at once. Logs the decision.
-  Future<WalletKind?> _decideWallet(
-    PayriffClientOrder order,
-    PayriffConfig? config,
-    Future<bool>? deviceCanPay,
-  ) async {
-    final WalletKind? kind = platformWallet;
-    if (kind == null) return null;
-    String? problem = walletOfferProblem(kind, order, config);
-    if (problem == null) {
-      // The check started with the view whenever the configuration is valid.
-      final bool? canPay = deviceCanPay == null
-          ? false
-          : await deviceCanPay
-                .then<bool?>((bool answer) => answer)
-                .timeout(walletDeviceCheckWait, onTimeout: () => null);
-      problem = switch (canPay) {
-        true => null,
-        false => walletDeviceProblem(kind),
-        null => walletDeviceCheckLate,
-      };
-    }
-    sdkLoggerFor(config).debug(walletDecisionLine(kind, problem));
-    return problem == null ? kind : null;
   }
 
   void _reportOnce(PayriffError error) {
@@ -643,13 +699,13 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
       cornerRadius: style.buttonCornerRadius,
       cornerSmoothing: style.cornerSmoothing,
     );
-    final WalletKind? wallet = _deviceRefused ? null : _wallet;
-    final Widget? walletButton = wallet == null || order == null
+    final WalletKind? wallet = _wallet;
+    final Widget? walletButton = wallet == null
         ? null
-        : _walletButton(wallet, order, style, dark, payBox);
+        : _walletButton(wallet, style, dark, payBox);
     // CONTRACT §16.14, §17.9, §20.1: the parts and the space above each.
-    // Without a wallet the layout is exactly §16.14. The wallet appears
-    // with the order, in its place and without animation (§20.3).
+    // Without a wallet the layout is exactly §16.14. The wallet appears in
+    // its place, without animation, as soon as the device can pay (§20.3).
     final List<PaymentViewSlot> plan = paymentViewPlan(
       placement: style.walletPlacement,
       walletShown: walletButton != null,
@@ -803,12 +859,12 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
   /// style's `cornerRadius` or the view's `buttonCornerRadius`. It is as
   /// high as the wallet style's `height`, else as the Pay button as laid
   /// out: an invisible copy of Pay's box ([payBox], with Pay's busy flag)
-  /// sets the height in the same layout pass, at every text size and while
-  /// Pay shows its spinner. At least 40 either way. `null` when the order
-  /// cannot fill the button.
-  Widget? _walletButton(
+  /// sets the height in the same layout pass, at every text size, while
+  /// Pay shows its spinner and before the order. At least 40 either way.
+  /// It does not depend on the order (§20.3), so its platform view is not
+  /// rebuilt when the order arrives.
+  Widget _walletButton(
     WalletKind kind,
-    PayriffClientOrder order,
     PayriffPaymentViewStyle style,
     bool dark,
     Widget Function({required bool busy}) payBox,
@@ -825,26 +881,21 @@ class _PayriffPaymentViewState extends State<PayriffPaymentView> {
       WalletKind.applePay => style.applePayButton.cornerRadius,
       WalletKind.googlePay => style.googlePayButton.cornerRadius,
     }, style.buttonCornerRadius);
-    final List<Object?>? googlePayMethods = kind == WalletKind.googlePay
-        ? googlePayAllowedPaymentMethods(order, Payriff.config?.googlePay)
-        : null;
-    final Map<String, Object?>? params = switch (kind) {
+    final Map<String, Object?> params = switch (kind) {
       WalletKind.applePay => applePayButtonParams(
         style.applePayButton,
         dark: dark,
         cornerRadius: cornerRadius,
       ),
-      WalletKind.googlePay =>
-        googlePayMethods == null
-            ? null
-            : googlePayButtonParams(
-                style.googlePayButton,
-                dark: dark,
-                cornerRadius: cornerRadius,
-                allowedPaymentMethods: googlePayMethods,
-              ),
+      // CONTRACT §20.3: the base CARD method, without the order's gateway;
+      // the payment sends the full paymentDataRequest (§17.5).
+      WalletKind.googlePay => googlePayButtonParams(
+        style.googlePayButton,
+        dark: dark,
+        cornerRadius: cornerRadius,
+        allowedPaymentMethods: googlePayViewButtonAllowedPaymentMethods(),
+      ),
     };
-    if (params == null) return null;
     return ListenableBuilder(
       listenable: _card,
       builder: (BuildContext context, _) {

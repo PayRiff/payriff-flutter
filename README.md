@@ -51,7 +51,7 @@ minimum), but those versions are unsupported and untested.
 flutter pub add payriff
 ```
 
-Until 1.0.0, this adds the release candidate (`payriff: ^1.0.0-rc.7`).
+Until 1.0.0, this adds the release candidate (`payriff: ^1.0.0-rc.8`).
 
 Then complete the [platform setup](#platform-setup).
 
@@ -398,19 +398,25 @@ Payriff.configure(const PayriffConfig(
   Card payments are never affected.
 - The wallet sheet's merchant name is `merchantName`, else the order's
   merchant name, else your app's display name.
-- The wallet button appears only when all of these hold: the app runs on
-  the wallet's platform and its configuration is set, the device is not
+- The wallet is offered only when all of these hold: the app runs on the
+  wallet's platform and its configuration is set, the device is not
   compromised, the order is `CREATED` or `PENDING` with an amount and a
   currency (Google Pay also needs a `gatewayMerchantId` from the order or
   the configuration), and the device can pay (Apple Pay with Visa or
-  Mastercard, and mada in region `sa`; Google Pay's `isReadyToPay`).
-  Until then the view looks exactly as without wallets. With
-  `enableLogging`, a `debug` line says why: `Apple Pay offered: false (…)`.
-- The view asks the device when it appears, while it reads the order, and
-  shows the wallet button together with the loaded order, in its place and
-  without animation. It waits for the device's answer at most 1 s after
-  the order arrived; a slower answer means no wallet for that order, and
-  the `debug` line says `the device check did not answer in time`.
+  Mastercard, and mada in region `sa`; Google Pay's `isReadyToPay`). With
+  `enableLogging`, a `debug` line says why not:
+  `Apple Pay offered: false (…)`.
+- The view asks the device when it appears, while it reads the order. As
+  soon as the device can pay, the wallet button shows in its place,
+  without animation, disabled at 50% until the order arrives. The order
+  shows the moment it arrives and enables the button, or hides it (and the
+  divider) when the order cannot be paid with the wallet or does not load.
+  A device answer up to 1 s after the order still shows the button; a
+  later one is ignored, and the `debug` line says
+  `the device check did not answer in time`.
+- In the payment view, Google's button is set up with the base `CARD`
+  method of the `isReadyToPayRequest`, so the order does not change it;
+  the payment itself sends the order's gateway.
 - Unless its style sets a `height`, the wallet button is exactly as high as
   the Pay button, at every text size. Pay's title stays one line; a long
   one is truncated.

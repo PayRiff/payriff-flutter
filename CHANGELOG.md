@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.0-rc.8 - 2026-12-01
+
+### Changed
+
+- The wallet button in `PayriffPaymentView` shows as soon as the device can
+  pay, disabled at 50% until the order arrives, so it no longer appears
+  late (CONTRACT revision 12). The order is no longer held for the device
+  check: it shows the moment it arrives, then enables the button, or hides
+  it (with the divider) when the order cannot be paid with the wallet or
+  does not load. A device answer up to 1 s after the order still shows the
+  button; a later one is ignored, and the debug line says
+  `the device check did not answer in time`. There is still no animation.
+- Google Pay: the payment view's button is set up with the base `CARD`
+  method of the `isReadyToPayRequest`, so it does not depend on the order
+  and is not rebuilt when the order arrives. The payment still sends the
+  full `paymentDataRequest` with the order's gateway. Standalone buttons
+  are unchanged.
+
 ## 1.0.0-rc.7 - 2026-11-05
 
 ### Added

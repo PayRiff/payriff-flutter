@@ -174,9 +174,10 @@ String walletDecisionLine(WalletKind kind, String? problem) =>
     '${kind.label} offered: ${problem == null}'
     '${problem == null ? '' : ' ($problem)'}';
 
-/// How long the payment view waits for the device check (CONTRACT §17.3
-/// item 4) after the order arrived, before it shows the order without the
-/// wallet (§20.3, `wallet.json` → `viewReveal.waitMs`).
+/// How long after the order arrived a yes from the device check (CONTRACT
+/// §17.3 item 4) still shows the payment view's wallet button; a later
+/// answer is ignored for that order (§20.3, `wallet.json` →
+/// `viewReveal.waitMs`). The order itself is never held.
 const Duration walletDeviceCheckWait = Duration(seconds: 1);
 
 /// The reason of the availability line when the device check did not
@@ -229,9 +230,20 @@ Map<String, Object?> googlePayIsReadyToPayRequest() => <String, Object?>{
   'allowedPaymentMethods': <Object?>[_googlePayCardMethod()],
 };
 
+/// The `allowedPaymentMethods` of the payment view's Google Pay button
+/// (CONTRACT §20.3, revision 12): those of [googlePayIsReadyToPayRequest],
+/// the base `CARD` method without `tokenizationSpecification`. They do not
+/// depend on the order, so the button shows before the order and is never
+/// rebuilt when it arrives. The payment still sends the full
+/// [googlePayPaymentDataRequest]; standalone buttons use
+/// [googlePayAllowedPaymentMethods].
+List<Object?> googlePayViewButtonAllowedPaymentMethods() => <Object?>[
+  _googlePayCardMethod(),
+];
+
 /// The `allowedPaymentMethods` of the `paymentDataRequest`, also given to
-/// the Google Pay button (`buttonAllowedPaymentMethods`): the `CARD` method
-/// with the gateway parameters of [order] and [config]
+/// a standalone Google Pay button (`buttonAllowedPaymentMethods`): the
+/// `CARD` method with the gateway parameters of [order] and [config]
 /// ([googlePayGateway]). `null` without a gateway merchant id.
 List<Object?>? googlePayAllowedPaymentMethods(
   PayriffClientOrder order,

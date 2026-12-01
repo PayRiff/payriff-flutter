@@ -55,6 +55,18 @@ final TargetPlatformVariant _ios = TargetPlatformVariant.only(
   TargetPlatform.iOS,
 );
 
+/// The `allowedPaymentMethods` of the payment view's Google Pay button
+/// (CONTRACT §20.3): the `isReadyToPayRequest`'s of `wallet.json`, the base
+/// `CARD` method without tokenization.
+Object? _baseCardMethods() {
+  final Map<String, Object?> requests =
+      ((walletVectors()['googlePayRequests']! as List<Object?>).first!
+              as Map<String, Object?>)['expect']!
+          as Map<String, Object?>;
+  return (requests['isReadyToPayRequest']!
+      as Map<String, Object?>)['allowedPaymentMethods'];
+}
+
 class _Screen {
   _Screen(this.native, this.backend, this.views, this.results, this.logs);
 
@@ -247,21 +259,11 @@ void main() {
       expect(view.params['type'], 'PLAIN');
       expect(view.params['theme'], 'DARK');
       expect(view.params['cornerRadius'], 16.0);
+      // CONTRACT §20.3 (revision 12): the isReadyToPayRequest's base CARD
+      // method, without the order's gateway.
       expect(
         jsonDecode(view.params['allowedPaymentMethods']! as String),
-        <Object?>[
-          <String, Object?>{
-            'type': 'CARD',
-            'parameters': <String, Object?>{
-              'allowedAuthMethods': <String>['PAN_ONLY', 'CRYPTOGRAM_3DS'],
-              'allowedCardNetworks': <String>['VISA', 'MASTERCARD'],
-            },
-            'tokenizationSpecification': <String, Object?>{
-              'type': 'PAYMENT_GATEWAY',
-              'parameters': testGooglePayGateway,
-            },
-          },
-        ],
+        _baseCardMethods(),
       );
       _expectNoSecrets(view.params);
       // CONTRACT §17.3 item 4 asked the device once.
@@ -763,60 +765,89 @@ void main() {
       }
     });
 
-    testWidgets('the order and the wallet appear in the same frame, then '
-        'onOrderLoaded; the check was asked before the order answered', (
-      WidgetTester tester,
-    ) async {
-      // The order answers at 500 ms, the device check 300 ms later.
+    testWidgets('shown disabled before the order, in its place and as high '
+        'as Pay; the order enables it in the frame it arrives, never held '
+        'for the check', (WidgetTester tester) async {
+      // The device can pay at 300 ms; the order answers at 500 ms.
       final FakeClientBackend backend = _walletOrder()
         ..orderDelay = const Duration(milliseconds: 500);
-      final List<(bool, bool)> loaded = <(bool, bool)>[];
-      bool amount() => find.text('Pay 10.50 AZN').evaluate().isNotEmpty;
-      bool wallet() =>
-          find.byKey(paymentViewWalletButtonKey).evaluate().isNotEmpty;
+      int? loadedAt;
+      int now = 0;
       final _Screen screen = await _show(
         tester,
         backend,
         config: _google,
         native: NativeCalls()
-          ..deviceCheckDelay = const Duration(milliseconds: 800),
+          ..deviceCheckDelay = const Duration(milliseconds: 300),
+        // Pay grows with large text; its copy keeps the wallet as high.
+        textScaler: const TextScaler.linear(3),
         settle: false,
         child: (ValueChanged<PayriffResult> onResult) => PayriffPaymentView(
           orderId: testOrderId,
           clientSecret: testClientSecret,
           language: PayriffLanguage.en,
           onResult: onResult,
-          // Called after the update, before its frame is drawn.
-          onOrderLoaded: (_) => loaded.add((amount(), wallet())),
+          onOrderLoaded: (_) => loadedAt ??= now,
         ),
       );
+      // Asked when the view appeared, before the order answered.
       expect(screen.native.named('googlePayIsReady'), hasLength(1));
       expect(backend.ordersAnswered, 0);
-      final List<(bool, bool)> frames = <(bool, bool)>[];
+      Rect? place;
       for (int i = 0; i < 24; i++) {
+        now += 50;
         await tester.pump(const Duration(milliseconds: 50));
-        frames.add((amount(), wallet()));
+        final String reason = '$now ms';
+        final bool shown = now >= 300;
+        final bool ordered = now >= 500;
+        expect(
+          find.byKey(paymentViewWalletButtonKey),
+          shown ? findsOneWidget : findsNothing,
+          reason: reason,
+        );
+        expect(
+          find.byKey(paymentViewWalletDividerKey),
+          shown ? findsOneWidget : findsNothing,
+          reason: reason,
+        );
+        expect(
+          find.text('Pay 10.50 AZN'),
+          ordered ? findsOneWidget : findsNothing,
+          reason: reason,
+        );
+        if (!shown) continue;
+        expect(_opacity(tester), ordered ? 1 : 0.5, reason: reason);
+        expect(
+          _height(tester, paymentViewWalletButtonKey),
+          _height(tester, paymentViewPayButtonKey),
+          reason: reason,
+        );
+        expect(_height(tester, paymentViewPayButtonKey), greaterThan(44));
+        final Rect rect = tester.getRect(
+          find.byKey(paymentViewWalletButtonKey),
+        );
+        expect(rect, place ??= rect, reason: reason);
       }
-      // Frame 16 is drawn at 800 ms: the first with the order, and it has
-      // the wallet.
-      expect(frames.indexWhere(((bool, bool) f) => f.$1), 15);
-      expect(frames.sublist(0, 15), everyElement((false, false)));
-      expect(frames.sublist(15), everyElement((true, true)));
-      expect(loaded, <(bool, bool)>[(false, false)]);
+      expect(loadedAt, 500);
+      // The native button was made once, before the order, and kept.
       expect(screen.views.created, hasLength(1));
+      expect(
+        screen.logs.where((String l) => l.startsWith('Google Pay offered')),
+        <String>['Google Pay offered: true'],
+      );
     });
 
-    testWidgets('a slow device check: the order shows without the wallet 1 s '
-        'after it arrived, and the late answer is ignored', (
+    testWidgets('the order shows at once; a yes within 1 s after it shows '
+        'the button enabled, a later one never does', (
       WidgetTester tester,
     ) async {
-      final _Screen screen = await _show(
+      // A yes 800 ms after the order: shown, enabled, at once.
+      _Screen screen = await _show(
         tester,
         _walletOrder()..orderDelay = const Duration(milliseconds: 500),
         config: _google,
-        // Answers 2 s after the order.
         native: NativeCalls()
-          ..deviceCheckDelay = const Duration(milliseconds: 2500),
+          ..deviceCheckDelay = const Duration(milliseconds: 1300),
         settle: false,
         child: (ValueChanged<PayriffResult> onResult) => PayriffPaymentView(
           orderId: testOrderId,
@@ -825,11 +856,36 @@ void main() {
           onResult: onResult,
         ),
       );
-      await tester.pump(const Duration(milliseconds: 1499));
-      expect(find.text('Pay 10.50 AZN'), findsNothing);
-      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Pay 10.50 AZN'), findsOneWidget);
       expect(find.byKey(paymentViewWalletButtonKey), findsNothing);
+      await tester.pump(const Duration(milliseconds: 799));
+      expect(find.byKey(paymentViewWalletButtonKey), findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(find.byKey(paymentViewWalletButtonKey), findsOneWidget);
+      expect(_opacity(tester), 1);
+      expect(screen.logs, contains('Google Pay offered: true'));
+
+      // A yes 1.1 s after the order: too late for it, then and later.
+      await tester.pumpWidget(const SizedBox.shrink());
+      Payriff.debugReset();
+      screen = await _show(
+        tester,
+        _walletOrder()..orderDelay = const Duration(milliseconds: 500),
+        config: _google,
+        native: NativeCalls()
+          ..deviceCheckDelay = const Duration(milliseconds: 1600),
+        settle: false,
+        child: (ValueChanged<PayriffResult> onResult) => PayriffPaymentView(
+          orderId: testOrderId,
+          clientSecret: testClientSecret,
+          language: PayriffLanguage.en,
+          onResult: onResult,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Pay 10.50 AZN'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1000));
       expect(
         screen.logs,
         contains(
@@ -852,17 +908,15 @@ void main() {
       expect(screen.results.single, isA<PayriffResultSuccess>());
     });
 
-    testWidgets('a failed order read does not wait for the device check', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('a failed order read hides the button shown before it, at '
+        'once', (WidgetTester tester) async {
       final List<PayriffError> failures = <PayriffError>[];
-      await _show(
+      final _Screen screen = await _show(
         tester,
         _walletOrder()
           ..orderDelay = const Duration(milliseconds: 500)
           ..orderFails = true,
         config: _google,
-        native: NativeCalls()..deviceCheckDelay = null,
         settle: false,
         child: (ValueChanged<PayriffResult> onResult) => PayriffPaymentView(
           orderId: testOrderId,
@@ -872,10 +926,19 @@ void main() {
           onLoadFailed: failures.add,
         ),
       );
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 499));
+      expect(find.byKey(paymentViewWalletButtonKey), findsOneWidget);
+      expect(_opacity(tester), 0.5);
+      // A tap before the order does nothing.
+      await screen.views.tap(screen.views.live(_googleView).single);
+      await tester.pump();
+      expect(screen.native.named('googlePayLoad'), isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
       expect(failures.single.code, PayriffErrorCode.networkError);
       expect(find.byKey(paymentViewErrorKey), findsOneWidget);
       expect(find.byKey(paymentViewWalletButtonKey), findsNothing);
+      expect(find.byKey(paymentViewWalletDividerKey), findsNothing);
+      expect(screen.views.live(_googleView), isEmpty);
     });
 
     testWidgets('the form keeps what was typed when the wallet, the divider '
@@ -921,8 +984,8 @@ void main() {
       expect(number(), '4111 1111 1111 1111');
     });
 
-    testWidgets('a new client secret while the first order waits for the '
-        'device check: only the new order shows, once, with its wallet', (
+    testWidgets('a new client secret: the first load\'s late answer is '
+        'dropped, and the new load shows its own button', (
       WidgetTester tester,
     ) async {
       final List<String> loaded = <String>[];
@@ -943,22 +1006,23 @@ void main() {
         settle: false,
         child: (_) => view(testClientSecret),
       );
-      // The first order arrived and waits for the device check.
+      // The first order is applied at once; its device check is pending.
       await tester.pump(const Duration(milliseconds: 600));
-      expect(loaded, isEmpty);
+      expect(loaded, <String>[testClientSecret]);
+      expect(find.byKey(paymentViewWalletButtonKey), findsNothing);
       await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: view('${testClientSecret}2'))),
       );
       await tester.pump(const Duration(seconds: 3));
-      expect(loaded, <String>['${testClientSecret}2']);
+      expect(loaded, <String>[testClientSecret, '${testClientSecret}2']);
       expect(find.byKey(paymentViewWalletButtonKey), findsOneWidget);
+      expect(_opacity(tester), 1);
       expect(screen.views.live(_googleView), hasLength(1));
-      // A device check and a decision per read; the first read's decision
-      // is dropped.
+      // A device check per load; only the new load decides.
       expect(native.named('googlePayIsReady'), hasLength(2));
       expect(
-        screen.logs.where((String l) => l == 'Google Pay offered: true'),
-        hasLength(2),
+        screen.logs.where((String l) => l.startsWith('Google Pay offered')),
+        <String>['Google Pay offered: true'],
       );
     });
   });
@@ -979,24 +1043,11 @@ void main() {
       expect(screen.logs, contains('Google Pay offered: true'));
       expect(find.byKey(paymentViewWalletButtonKey), findsOneWidget);
       final CreatedPlatformView view = screen.views.live(_googleView).single;
+      // The view's button has the base CARD method (CONTRACT §20.3); the
+      // payment sends the configuration's gateway (§17.5).
       expect(
         jsonDecode(view.params['allowedPaymentMethods']! as String),
-        <Object?>[
-          <String, Object?>{
-            'type': 'CARD',
-            'parameters': <String, Object?>{
-              'allowedAuthMethods': <String>['PAN_ONLY', 'CRYPTOGRAM_3DS'],
-              'allowedCardNetworks': <String>['VISA', 'MASTERCARD'],
-            },
-            'tokenizationSpecification': <String, Object?>{
-              'type': 'PAYMENT_GATEWAY',
-              'parameters': <String, Object?>{
-                'gateway': 'payriff',
-                'gatewayMerchantId': 'PRF0001',
-              },
-            },
-          },
-        ],
+        _baseCardMethods(),
       );
       await screen.views.tap(view);
       await _frames(tester);
