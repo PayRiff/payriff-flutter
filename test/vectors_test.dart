@@ -175,9 +175,9 @@ void main() {
     for (final Map<String, Object?> c in cases) {
       // Revision 9 (CONTRACT §19.3): a case may name the region, whose
       // fallback differs.
-      final PayriffRegion region = c['region'] == 'sa'
-          ? PayriffRegion.sa
-          : PayriffRegion.az;
+      final PayriffRegion region = c['region'] == null
+          ? PayriffRegion.az
+          : PayriffRegion.values.byName(c['region']! as String);
       test('locale "${c['locale']}" in region ${region.name}', () {
         expect(
           languageForLocaleTag(c['locale']! as String, region: region).value,

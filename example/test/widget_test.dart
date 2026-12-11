@@ -88,10 +88,10 @@ void main() {
   test('the settings pass the region to PayriffConfig (az by default)', () {
     final PayriffConfig config = ExampleSettings(
       environment: PayriffEnvironment.production,
-      region: PayriffRegion.sa,
+      region: PayriffRegion.ksa,
       publishableKey: ' pr_pk_live_TEST ',
     ).toConfig();
-    expect(config.region, PayriffRegion.sa);
+    expect(config.region, PayriffRegion.ksa);
     expect(config.environment, PayriffEnvironment.production);
     expect(config.apiBaseUrl, 'https://api.gccpay.sa');
     expect(config.publishableKey, 'pr_pk_live_TEST');
@@ -101,6 +101,15 @@ void main() {
       ).toConfig().region,
       PayriffRegion.az,
     );
+  });
+
+  test('PAYRIFF_REGION: ksa, and the old name sa, give region ksa', () {
+    for (final String value in <String>['ksa', 'KSA', ' ksa ', 'sa', 'SA']) {
+      expect(parseRegion(value), PayriffRegion.ksa, reason: value);
+    }
+    for (final String value in <String>['az', 'AZ', '', 'gcc']) {
+      expect(parseRegion(value), PayriffRegion.az, reason: value);
+    }
   });
 
   testWidgets(

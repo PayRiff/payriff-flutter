@@ -24,6 +24,7 @@ void main() {
         'x-secret-key': 'WRAPPED+/=',
         'X-Public-Key': 'pr_pk_live_TestPublishableKey00000000000000000000',
         'X-Client-App-Id': 'com.payriff.example.flutter',
+        'X-Payriff-Sdk': 'f.1.2.0',
         'Content-Type': 'application/json',
       });
       expect(shown, <String, String>{
@@ -31,6 +32,8 @@ void main() {
         'Content-Type': 'application/json',
         'X-Client-App-Id': 'com.payriff.example.flutter',
         'X-Client-Secret': '***(15)',
+        // CONTRACT §16.3: not secret, shown as is.
+        'X-Payriff-Sdk': 'f.1.2.0',
         'X-Public-Key': 'pr_pk_live_***(49)',
         'x-secret-key': '***(10)',
       });
@@ -226,6 +229,11 @@ void main() {
     for (final String line in lines) {
       expect(line, isNot(contains(_longOrderId)), reason: line);
     }
+    // CONTRACT §16.3: the SDK header, as sent.
+    expect(
+      lines.where((String line) => line.startsWith('HTTP request')).single,
+      contains('"X-Payriff-Sdk": "f.${Payriff.version}"'),
+    );
   });
 
   test('requests and responses are pretty-printed JSON objects', () {

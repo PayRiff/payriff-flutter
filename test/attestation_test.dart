@@ -49,6 +49,24 @@ const AttestationRequest _request = AttestationRequest(
 
 const String _sandboxHost = 'sb-api.payriff.com';
 
+/// The SHA-256 of [testPublishableKey] (`pr_pk_live_TEST`), lowercase hex.
+const String _testKeyHash =
+    '5983ada8884f36888a27970103c33c25cc38335fab2ee71cec27ce35d49c6826';
+
+/// The Keychain account of the test key's App Attest key on the sandbox
+/// host (CONTRACT §21.5): `<API host>/<publishable key hash>`. A bare host
+/// is a 1.1 item.
+const String _sandboxAccount = '$_sandboxHost/$_testKeyHash';
+
+/// The same key's account on the production host (`accountExamples`).
+const String _productionAccount = 'api.payriff.com/$_testKeyHash';
+
+/// The accounts of the native Keychain calls named [method], in order.
+List<Object?> _accounts(NativeCalls native, String method) => native
+    .named(method)
+    .map((MethodCall c) => (c.arguments as Map<Object?, Object?>)['account'])
+    .toList();
+
 const String _cardHolderMessage =
     'Card payments are not available on this device.';
 
@@ -366,8 +384,56 @@ void main() {
         swift,
         contains('kSecAttrSynchronizable as String: kCFBooleanFalse'),
       );
-      // The account is the API host.
-      expect(appAttestAccount(testClientApi(FakeCardClock())), _sandboxHost);
+      // The plugin stores the account Dart sends, as it is.
+      expect(swift, contains('kSecAttrAccount as String: account,'));
+    });
+
+    test('registration.keychain: the account is the API host and the '
+        'SHA-256 of the publishable key (accountExamples)', () {
+      final Map<String, Object?> keychain =
+          (_vectors['registration']! as Map<String, Object?>)['keychain']!
+              as Map<String, Object?>;
+      expect(
+        keychain['account'],
+        '<API host>/<lowercase hex SHA-256 of the UTF-8 publishable key as '
+        'sent in X-Public-Key>',
+      );
+      final List<Map<String, Object?>> examples =
+          (keychain['accountExamples']! as List<Object?>)
+              .cast<Map<String, Object?>>();
+      expect(examples, hasLength(2));
+      for (final Map<String, Object?> e in examples) {
+        expect(
+          appAttestKeychainAccount(
+            e['host']! as String,
+            e['publicKey']! as String,
+          ),
+          e['account'],
+          reason: '${e['publicKey']}',
+        );
+      }
+      // A session's account hashes the key exactly as X-Public-Key sends it.
+      final ClientApi api = testClientApi(FakeCardClock());
+      expect(appAttestAccount(api), _sandboxAccount);
+      expect(api.publishableKey, testPublishableKey);
+      expect(
+        appAttestKeychainAccount('api.payriff.com', testPublishableKey),
+        examples.first['account'],
+      );
+      // Two publishable keys on one host: two accounts.
+      expect(
+        appAttestKeychainAccount(_sandboxHost, 'pr_pk_live_OTHER'),
+        examples.last['account'],
+      );
+      expect(
+        appAttestKeychainAccount(_sandboxHost, 'pr_pk_live_OTHER'),
+        isNot(_sandboxAccount),
+      );
+      // The 1.1 item is the bare host: deleted, never read or reused.
+      final Map<String, Object?> legacy =
+          keychain['legacyAccount']! as Map<String, Object?>;
+      expect(legacy['account'], '<API host>');
+      expect(legacy['rule'], contains('never read or reused'));
     });
   });
 
@@ -518,11 +584,24 @@ void main() {
       });
       expect(native.attestationCalls.map((MethodCall c) => c.method), <String>[
         'appAttestIsSupported',
+        'appAttestDeleteKeyId',
         'appAttestReadKeyId',
         'appAttestGenerateKey',
         'appAttestAttestKey',
         'appAttestStoreKeyId',
         'appAttestGenerateAssertion',
+      ]);
+      // The 1.1 item of the host goes first, unread; then the account of
+      // this host and publishable key.
+      expect(
+        native.named('appAttestDeleteKeyId').single.arguments,
+        <String, Object?>{'account': _sandboxHost},
+      );
+      expect(_accounts(native, 'appAttestReadKeyId'), <String>[
+        _sandboxAccount,
+      ]);
+      expect(_accounts(native, 'appAttestStoreKeyId'), <String>[
+        _sandboxAccount,
       ]);
       final Map<Object?, Object?> attest =
           native.named('appAttestAttestKey').single.arguments
@@ -534,7 +613,7 @@ void main() {
               as Map<Object?, Object?>;
       expect(assertion['keyId'], 'KEY1+/=');
       expect(assertion['clientDataHash'], sha256Of(clientData));
-      expect(native.keychain, <String, String>{_sandboxHost: 'KEY1+/='});
+      expect(native.keychain, <String, String>{_sandboxAccount: 'KEY1+/='});
 
       // The registration request (`attestation.json` → `registration`).
       final http.Request registration = backend.requests.single;
@@ -555,6 +634,7 @@ void main() {
       expect(registration.headers['X-Client-App-Id'], testAppId);
       expect(registration.headers['Accept'], 'application/json');
       expect(registration.headers['Content-Type'], 'application/json');
+      expect(registration.headers['X-Payriff-Sdk'], 'f.${Payriff.version}');
       expect(
         registration.headers.keys.map((String k) => k.toLowerCase()).toSet(),
         <String>{
@@ -580,7 +660,7 @@ void main() {
     ) async {
       final NativeCalls native = NativeCalls()..install();
       final FakeClientBackend backend = FakeClientBackend()..install();
-      native.keychain[_sandboxHost] = 'STORED+/=';
+      native.keychain[_sandboxAccount] = 'STORED+/=';
       final Map<String, String> headers = await _pumpStep(
         tester,
         _attester(AttestationPlatform.ios).headers(),
@@ -590,10 +670,12 @@ void main() {
       expect(backend.requests, isEmpty);
     });
 
-    testWidgets('the Keychain is per API host', (WidgetTester tester) async {
+    testWidgets('the Keychain is per API host and publishable key', (
+      WidgetTester tester,
+    ) async {
       final NativeCalls native = NativeCalls()..install();
       FakeClientBackend().install();
-      native.keychain['api.payriff.com'] = 'PRODUCTION+/=';
+      native.keychain[_productionAccount] = 'PRODUCTION+/=';
       final Map<String, String> sandbox = await _pumpStep(
         tester,
         _attester(AttestationPlatform.ios).headers(),
@@ -612,18 +694,18 @@ void main() {
       );
       expect(live['X-App-Attest-Key-Id'], 'PRODUCTION+/=');
       expect(native.keychain, <String, String>{
-        'api.payriff.com': 'PRODUCTION+/=',
-        _sandboxHost: 'KEY1+/=',
+        _productionAccount: 'PRODUCTION+/=',
+        _sandboxAccount: 'KEY1+/=',
       });
-      expect(
-        native
-            .named('appAttestReadKeyId')
-            .map(
-              (MethodCall c) =>
-                  (c.arguments as Map<Object?, Object?>)['account'],
-            ),
-        <String>[_sandboxHost, 'api.payriff.com'],
-      );
+      expect(_accounts(native, 'appAttestReadKeyId'), <String>[
+        _sandboxAccount,
+        _productionAccount,
+      ]);
+      // Each host's 1.1 item, once.
+      expect(_accounts(native, 'appAttestDeleteKeyId'), <String>[
+        _sandboxHost,
+        'api.payriff.com',
+      ]);
     });
 
     testWidgets('iosErrors: unsupported, DCError codes, the registration, and '
@@ -670,7 +752,7 @@ void main() {
       expect(native.named('appAttestStoreKeyId'), isEmpty);
       expect(native.named('appAttestGenerateAssertion'), isEmpty);
 
-      native.keychain[_sandboxHost] = 'STORED+/=';
+      native.keychain[_sandboxAccount] = 'STORED+/=';
       native.assertionReplies.add(<String, Object?>{'dcError': 2});
       expect(await reason(), 'APP_ATTEST_ERROR:2');
       native.assertionReplies.add(<String, Object?>{'assertion': Uint8List(0)});
@@ -683,7 +765,7 @@ void main() {
     ) async {
       final NativeCalls native = NativeCalls()..install();
       final FakeClientBackend backend = FakeClientBackend()..install();
-      native.keychain[_sandboxHost] = 'GONE+/=';
+      native.keychain[_sandboxAccount] = 'GONE+/=';
       native.assertionReplies.add(<String, Object?>{
         'dcError': dcErrorInvalidKey,
       });
@@ -695,6 +777,7 @@ void main() {
       expect(headers['X-App-Attest-Assertion'], _b64('ASSERTION-2'));
       expect(native.attestationCalls.map((MethodCall c) => c.method), <String>[
         'appAttestIsSupported',
+        'appAttestDeleteKeyId',
         'appAttestReadKeyId',
         'appAttestGenerateAssertion',
         'appAttestDeleteKeyId',
@@ -704,10 +787,13 @@ void main() {
         'appAttestGenerateAssertion',
       ]);
       expect(
-        native.named('appAttestDeleteKeyId').single.arguments,
-        <String, Object?>{'account': _sandboxHost, 'keyId': 'GONE+/='},
+        native.named('appAttestDeleteKeyId').map((MethodCall c) => c.arguments),
+        <Map<String, Object?>>[
+          <String, Object?>{'account': _sandboxHost},
+          <String, Object?>{'account': _sandboxAccount, 'keyId': 'GONE+/='},
+        ],
       );
-      expect(native.keychain, <String, String>{_sandboxHost: 'KEY1+/='});
+      expect(native.keychain, <String, String>{_sandboxAccount: 'KEY1+/='});
       expect(backend.to('/app-attest-key'), hasLength(1));
 
       // Only once: a second invalidKey is the answer.
@@ -752,7 +838,7 @@ void main() {
       });
       await tester.pump(const Duration(milliseconds: 100));
       expect(backend.to('/app-attest-key'), hasLength(1));
-      expect(native.keychain, <String, String>{_sandboxHost: 'KEY1+/='});
+      expect(native.keychain, <String, String>{_sandboxAccount: 'KEY1+/='});
       expect(_messages(logs), <String>[
         'Device attestation: App Attest key registered',
       ]);
@@ -760,8 +846,8 @@ void main() {
       expect(native.named('appAttestGenerateAssertion'), isEmpty);
     });
 
-    testWidgets('one registration at a time per host: a second step waits for '
-        'the one in flight', (WidgetTester tester) async {
+    testWidgets('one registration at a time per account: a second step '
+        'waits for the one in flight', (WidgetTester tester) async {
       final NativeCalls native = NativeCalls()..install();
       final FakeClientBackend backend = FakeClientBackend()..install();
       final Completer<Object?> attestKey = Completer<Object?>();
@@ -788,6 +874,130 @@ void main() {
         b['X-App-Attest-Assertion'],
       }, hasLength(2));
     });
+
+    testWidgets('the 1.1 item (account = the bare host) is deleted unread '
+        'before the first lookup, once per process, and never used', (
+      WidgetTester tester,
+    ) async {
+      final NativeCalls native = NativeCalls()..install();
+      final FakeClientBackend backend = FakeClientBackend()..install();
+      native.keychain[_sandboxHost] = 'LEGACY+/=';
+      final Map<String, String> headers = await _pumpStep(
+        tester,
+        _attester(AttestationPlatform.ios).headers(),
+      );
+      // A new key for this publishable key: one registration per install.
+      expect(headers['X-App-Attest-Key-Id'], 'KEY1+/=');
+      expect(backend.to('/app-attest-key'), hasLength(1));
+      expect(native.keychain, <String, String>{_sandboxAccount: 'KEY1+/='});
+      // Deleted through the plugin's delete call without a keyId, so the
+      // plugin never reads it, and before the first lookup.
+      final List<String> methods = native.attestationCalls
+          .map((MethodCall c) => c.method)
+          .toList();
+      expect(
+        methods.indexOf('appAttestDeleteKeyId'),
+        lessThan(methods.indexOf('appAttestReadKeyId')),
+      );
+      expect(
+        native.named('appAttestDeleteKeyId').single.arguments,
+        <String, Object?>{'account': _sandboxHost},
+      );
+      // Never read and never used.
+      expect(
+        _accounts(native, 'appAttestReadKeyId'),
+        isNot(contains(_sandboxHost)),
+      );
+      for (final MethodCall c in native.attestationCalls) {
+        final Object? arguments = c.arguments;
+        if (arguments is Map) {
+          expect(arguments['keyId'], isNot('LEGACY+/='), reason: c.method);
+        }
+      }
+      for (final http.Request r in backend.requests) {
+        expect(r.body, isNot(contains('LEGACY')));
+      }
+
+      // Once per process and host: a second payment's lookup does not
+      // delete again.
+      final Map<String, String> again = await _pumpStep(
+        tester,
+        _attester(AttestationPlatform.ios).headers(),
+      );
+      expect(again['X-App-Attest-Key-Id'], 'KEY1+/=');
+      expect(native.named('appAttestDeleteKeyId'), hasLength(1));
+      expect(_accounts(native, 'appAttestReadKeyId'), <String>[
+        _sandboxAccount,
+        _sandboxAccount,
+      ]);
+
+      // A new process deletes it again, and keeps the 1.2 key.
+      Payriff.debugReset();
+      native.keychain[_sandboxHost] = 'LEGACY+/=';
+      final Map<String, String> restarted = await _pumpStep(
+        tester,
+        _attester(AttestationPlatform.ios).headers(),
+      );
+      expect(restarted['X-App-Attest-Key-Id'], 'KEY1+/=');
+      expect(_accounts(native, 'appAttestDeleteKeyId'), <String>[
+        _sandboxHost,
+        _sandboxHost,
+      ]);
+      expect(native.keychain, <String, String>{_sandboxAccount: 'KEY1+/='});
+      expect(backend.to('/app-attest-key'), hasLength(1));
+    });
+
+    testWidgets('two publishable keys on one host: two accounts, two keys, '
+        'two registrations, one deletion of the 1.1 item', (
+      WidgetTester tester,
+    ) async {
+      final NativeCalls native = NativeCalls()..install();
+      final FakeClientBackend backend = FakeClientBackend()..install();
+      const String otherKey = 'pr_pk_live_OTHER';
+      final String otherAccount = appAttestKeychainAccount(
+        _sandboxHost,
+        otherKey,
+      );
+      final ClientApi other = ClientApi(
+        baseUrl: const PayriffConfig(
+          environment: PayriffEnvironment.sandbox,
+        ).apiBaseUrl,
+        publishableKey: otherKey,
+        clientSecret: testClientSecret,
+        appId: testAppId,
+        clock: FakeCardClock(),
+      );
+      // Both at once: a registration in flight is shared per account, not
+      // per host.
+      final Future<Map<String, String>> first = _attester(
+        AttestationPlatform.ios,
+      ).headers();
+      final Future<Map<String, String>> second = _attester(
+        AttestationPlatform.ios,
+        api: other,
+      ).headers();
+      final Map<String, String> a = await _pumpStep(tester, first);
+      final Map<String, String> b = await _pumpStep(tester, second);
+      expect(native.named('appAttestGenerateKey'), hasLength(2));
+      expect(a['X-App-Attest-Key-Id'], isNot(b['X-App-Attest-Key-Id']));
+      expect(native.keychain, <String, String>{
+        _sandboxAccount: a['X-App-Attest-Key-Id']!,
+        otherAccount: b['X-App-Attest-Key-Id']!,
+      });
+      final List<http.Request> registrations = backend.to('/app-attest-key');
+      expect(registrations, hasLength(2));
+      expect(
+        registrations
+            .map((http.Request r) => r.headers['X-Public-Key'])
+            .toSet(),
+        <String>{testPublishableKey, otherKey},
+      );
+      expect(_accounts(native, 'appAttestDeleteKeyId'), <String>[_sandboxHost]);
+      expect(_accounts(native, 'appAttestReadKeyId').toSet(), <String>{
+        _sandboxAccount,
+        otherAccount,
+      });
+    });
   });
 
   group('card payments', () {
@@ -804,6 +1014,7 @@ void main() {
           'x-public-key',
           'x-client-secret',
           'x-client-app-id',
+          'x-payriff-sdk',
           'content-type',
           'x-secret-key',
           'x-idempotency-key',
@@ -941,7 +1152,7 @@ void main() {
         pays.map((http.Request r) => r.headers['X-Idempotency-Key']).toSet(),
         hasLength(1),
       );
-      expect(run.native.keychain, <String, String>{_sandboxHost: 'KEY1+/='});
+      expect(run.native.keychain, <String, String>{_sandboxAccount: 'KEY1+/='});
       expect(
         run.messages.where((String m) => m.startsWith('Device attestation')),
         <String>[
@@ -1036,11 +1247,19 @@ void main() {
               <String>[_b64('ASSERTION-1'), _b64('ASSERTION-2')],
             );
             expect(
-              run.native.named('appAttestDeleteKeyId').single.arguments,
-              <String, Object?>{'account': _sandboxHost, 'keyId': 'KEY1+/='},
+              run.native
+                  .named('appAttestDeleteKeyId')
+                  .map((MethodCall c) => c.arguments),
+              <Map<String, Object?>>[
+                <String, Object?>{'account': _sandboxHost},
+                <String, Object?>{
+                  'account': _sandboxAccount,
+                  'keyId': 'KEY1+/=',
+                },
+              ],
             );
             expect(run.native.keychain, <String, String>{
-              _sandboxHost: 'KEY2+/=',
+              _sandboxAccount: 'KEY2+/=',
             });
             expect(backend.to('/app-attest-key'), hasLength(2));
             return;
@@ -1482,10 +1701,16 @@ void main() {
       WidgetTester tester,
     ) async {
       final NativeCalls native = NativeCalls();
+      // A 1.1 item: deleted before the warm-up's lookup, never used.
+      native.keychain[_sandboxHost] = 'LEGACY+/=';
       final Completer<Object?> attestKey = Completer<Object?>();
       native.attestKeyReplies.add(attestKey.future);
       await read(tester, native: native);
       expect(native.named('appAttestGenerateKey'), hasLength(1));
+      expect(native.keychain.containsKey(_sandboxHost), isFalse);
+      expect(_accounts(native, 'appAttestReadKeyId'), <String>[
+        _sandboxAccount,
+      ]);
       // A payment's step joins the registration in flight.
       final Future<Map<String, String>> step = _attester(
         AttestationPlatform.ios,
@@ -1497,7 +1722,9 @@ void main() {
       final Map<String, String> headers = await _pumpStep(tester, step);
       expect(headers['X-App-Attest-Key-Id'], 'KEY1+/=');
       expect(native.named('appAttestGenerateKey'), hasLength(1));
-      expect(native.keychain, <String, String>{_sandboxHost: 'KEY1+/='});
+      expect(native.keychain, <String, String>{_sandboxAccount: 'KEY1+/='});
+      // The warm-up and the payment share one deletion of the 1.1 item.
+      expect(_accounts(native, 'appAttestDeleteKeyId'), <String>[_sandboxHost]);
 
       // With a stored key, a read registers nothing.
       await read(tester, native: native);

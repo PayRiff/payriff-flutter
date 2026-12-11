@@ -53,7 +53,7 @@ minimum), but those versions are unsupported and untested.
 flutter pub add payriff
 ```
 
-This adds `payriff: ^1.1.0`, which takes every 1.x release: features and
+This adds `payriff: ^1.2.0`, which takes every 1.x release: features and
 fixes, never a breaking change.
 
 Then complete the [platform setup](#platform-setup).
@@ -406,7 +406,7 @@ Payriff.configure(const PayriffConfig(
   compromised, the order is `CREATED` or `PENDING` with an amount and a
   currency (Google Pay also needs a `gatewayMerchantId` from the order or
   the configuration), and the device can pay (Apple Pay with Visa or
-  Mastercard, and mada in region `sa`; Google Pay's `isReadyToPay`). With
+  Mastercard, and mada in region `ksa`; Google Pay's `isReadyToPay`). With
   `enableLogging`, a `debug` line says why not:
   `Apple Pay offered: false (…)`.
 - The view asks the device when it appears, while it reads the order. As
@@ -676,9 +676,9 @@ configuration applies to later calls.
 | `PayriffConfig` field | Default | Notes |
 |---|---|---|
 | `publishableKey` | `null` | Your application's publishable key (`pr_pk_live_…`), sent as `X-Public-Key`. Safe to ship: it only works with an order's `clientSecret`. A missing key, or any other kind of key (for example the secret key), makes the card calls fail with `invalidConfig`. |
-| `environment` | `production` | `PayriffEnvironment.production` or `sandbox`. With `region`, it picks the API host (see [Regions](#regions)). `sandbox` is region `az`'s sandbox, `https://sb-api.payriff.com`; that host is provisional until Payriff confirms it. Region `sa` has no sandbox. |
-| `region` | `az` | `PayriffRegion.az` (`https://api.payriff.com`) or `PayriffRegion.sa` (Saudi Arabia, GCC Pay, `https://api.gccpay.sa`). See [Regions](#regions). |
-| `language` | `null` | `PayriffLanguage.az`, `en`, `ru` or `ar` for the form, the payment view and the 3-D Secure sheet; Arabic is laid out right to left. `null` uses the device language (Azerbaijani, Russian, Arabic or English; any other language gives English in region `az` and Arabic in region `sa`). |
+| `environment` | `production` | `PayriffEnvironment.production` or `sandbox`. With `region`, it picks the API host (see [Regions](#regions)). `sandbox` is region `az`'s sandbox, `https://sb-api.payriff.com`; that host is provisional until Payriff confirms it. Region `ksa` has no sandbox. |
+| `region` | `az` | `PayriffRegion.az` (`https://api.payriff.com`) or `PayriffRegion.ksa` (Saudi Arabia, GCC Pay, `https://api.gccpay.sa`). See [Regions](#regions). |
+| `language` | `null` | `PayriffLanguage.az`, `en`, `ru` or `ar` for the form, the payment view and the 3-D Secure sheet; Arabic is laid out right to left. `null` uses the device language (Azerbaijani, Russian, Arabic or English; any other language gives English in region `az` and Arabic in region `ksa`). |
 | `enableLogging` | `false` | See [Logging](#logging). |
 | `allowCompromisedDevices` | `false` | In debug builds (`kDebugMode`), `true` lets card payments run on a rooted or jailbroken device or with a hooking tool, and only logs a warning that names what was found. Profile and release builds ignore it with a warning and refuse such devices, so a flag left on never reaches the app you ship. For development on test devices. See [Security](#security). |
 | `applePay` | `null` | `PayriffApplePayConfig`: Apple Pay on iOS. See [Apple Pay and Google Pay](#apple-pay-and-google-pay). |
@@ -690,16 +690,18 @@ configuration applies to later calls.
 `region` and `environment` pick the Client API host, and
 `PayriffConfig.apiBaseUrl` returns it. Every card call, the 3-D Secure
 callback check, certificate pinning and log redaction use that host.
+The region names match Payriff.js's AZ and KSA.
+`PayriffRegion.sa` still works as a deprecated alias of `ksa` until 2.0.
 
 | `region` | `environment` | API host |
 |---|---|---|
 | `az` (default) | `production` | `https://api.payriff.com` |
 | `az` | `sandbox` | `https://sb-api.payriff.com` (provisional until Payriff confirms it) |
-| `sa` | `production` | `https://api.gccpay.sa` (Saudi Arabia, GCC Pay) |
-| `sa` | `sandbox` | `https://api.gccpay.sa`: there is no Saudi sandbox |
+| `ksa` | `production` | `https://api.gccpay.sa` (Saudi Arabia, GCC Pay) |
+| `ksa` | `sandbox` | `https://api.gccpay.sa`: there is no Saudi sandbox |
 
-> **Warning: region `sa` has no sandbox.** With
-> `environment: PayriffEnvironment.sandbox`, region `sa` still sends card
+> **Warning: region `ksa` has no sandbox.** With
+> `environment: PayriffEnvironment.sandbox`, region `ksa` still sends card
 > payments to production (`https://api.gccpay.sa`), and they **charge real
 > cards**. `Payriff.configure` logs a warning for this combination when
 > `enableLogging` is on.
@@ -753,7 +755,7 @@ be paid from the app; create a new order) and, for `validationFailed`,
 | `validationFailed` | The card form is not valid; `error.fields` lists the fields. Nothing was sent. |
 | `orderNotPayable` | The order is not `CREATED`/`PENDING`, does not accept `CARD`, or the API answered HTTP 400. |
 | `invalidRequest` | HTTP 400 with code `15400`: the request format was rejected. |
-| `unauthorized` | HTTP 401: wrong or revoked publishable key, or this app is not allowed for it. Fatal. |
+| `unauthorized` | HTTP 401: wrong or revoked publishable key, or this app is not in the key's Allowed app IDs. Fatal. |
 | `sessionExpired` | HTTP 404: the order does not exist or its `clientSecret` expired. Fatal. |
 | `rateLimited` | HTTP 429 after the SDK's retries. Fatal. |
 | `paymentFailed` | Any other unsuccessful answer, with Payriff's message. The customer may try again. |
@@ -800,7 +802,9 @@ level as pretty-printed JSON (method, URL, headers, body). `X-Client-Secret`
 and `x-secret-key` show as `***(<length>)`, `X-Public-Key` as
 `pr_pk_live_***(<length>)`, and `clientSecret`, `encryptedMessage`, `creq`,
 the card fields and other secrets are redacted at any depth. Release builds
-never log HTTP details.
+never log HTTP details. Every Client API request also carries
+`X-Payriff-Sdk: f.<version>` (for example `f.1.2.0`), the SDK's platform and
+version and nothing else, so the logs show it as is.
 
 Profile and release builds never print to the console, so the payment trail
 does not reach the device log (logcat, Console); entries still reach
@@ -859,26 +863,63 @@ When Payriff asks for it, the SDK proves to Payriff's server that a payment
 comes from your genuine app on a genuine device: with Play Integrity on
 Android and App Attest on iOS. Every card and wallet payment request then
 carries a fresh token or assertion signed by Google or Apple, and Payriff
-checks it before it decrypts the card. Until Payriff turns it on for your
-application, nothing changes.
+checks it before it decrypts the card. There is no API and no setting in the
+app: you set it up yourself in Payriff's dashboard.
 
-- **Nothing to code.** There is no API and no setting. Give Payriff your
-  Android package name and the SHA-256 of your Play app signing key (Play
-  Console, App integrity, App signing key certificate), and your iOS Team ID
-  and bundle id.
-- **iOS environments.** Without the App Attest entitlement (you do not need
-  it), App Store and TestFlight builds attest in Apple's production
-  environment, and builds you run from Xcode in the development one, which
-  Payriff accepts only in its sandbox. The simulator cannot attest.
-- **Devices without Google Play** (for example Huawei) cannot get a Play
-  Integrity token. Their requests say so, and Payriff decides.
+### Setup in Payriff's dashboard
+
+1. **Allowed app IDs.** Open your publishable key and add your Android
+   package name and your iOS bundle id, without the Team ID (for example
+   `com.example.shop`). Payriff reads the Team ID from Apple's attestation
+   itself. Without them Payriff cannot recognise your app, and ENFORCE
+   cannot be turned on. Once the list has entries, an app that is not on it
+   cannot use the key: Payriff answers HTTP 401 and the SDK returns
+   `failed(unauthorized)`.
+2. **Mode.** Open your application, then **Device attestation**, and choose
+   OFF, MONITOR or ENFORCE. MONITOR never blocks a payment; it only records
+   the results, and the statistics of the last 7 days (passes and failure
+   reasons) show there.
+3. **Android certificate (optional).** Without one, only builds installed
+   from Google Play pass, internal and closed testing tracks included. With
+   one, Payriff compares it with the certificate digest Google reports.
+   Take it from Play Console → App integrity → App signing key certificate
+   → SHA-256; with Play App Signing that is Google's signing key, not your
+   upload key. Enter it as `AA:BB:…` hex or as base64url (43 characters), up
+   to 5 certificates. **Allow installs outside Google Play** (only together
+   with a certificate) also lets debug, Firebase App Distribution and
+   directly installed builds signed with that certificate pass.
+4. **Allow devices without Google Play**, for example Huawei, which cannot
+   get a Play Integrity token. Their requests say so, and Payriff decides.
+
+### Turning on ENFORCE
+
+- Run MONITOR for 1–2 weeks and watch the statistics.
+- Make sure all your active users run an app with a plugin version that
+  attests (1.1.0 or later): ENFORCE blocks payments from older versions
+  (`payriffCode` `14032`). Force an update if needed.
+- Then choose ENFORCE. It cannot be turned on without a pass in the last 7
+  days. Changing the certificate or the non-Play option sets the mode back
+  to MONITOR.
+- In ENFORCE, web payments of the same Payriff application (Payriff.js in a
+  browser) are blocked. Do not turn on ENFORCE for an application a website
+  also uses.
+
+### How it behaves
+
+- **iOS environments.** Payriff's production accepts only Apple's
+  production App Attest environment: TestFlight and App Store builds.
+  Builds you run from Xcode attest in the development environment, which
+  Payriff accepts only in its sandbox. You do not need the App Attest
+  entitlement. The simulator cannot attest.
 - **Payments are never blocked on the device.** When attestation fails or
   takes longer than 10 s, the payment goes on with the reason, and Payriff's
   answer decides. When Payriff refuses the device, the result is
   `failed(deviceCompromised)`, as for a rooted device.
-- On iOS the SDK registers one App Attest key per install and Payriff host,
-  and keeps its id in the Keychain, on this device only. The logs never
-  show the token, the key id or the assertion.
+- On iOS the SDK creates one App Attest key per install, Payriff host and
+  publishable key, and keeps its id in the Keychain, on this device only.
+  The key of 1.1, kept per host only, is deleted and never reused, so each
+  install registers one new key after updating to 1.2. The logs never show
+  the token, the key id or the assertion.
 - **iOS privacy manifest.** The plugin's `PrivacyInfo.xcprivacy` declares
   Payment Info, Purchase History and Device ID (the App Attest key id),
   collected for App Functionality, linked to the user, no tracking. Reflect
@@ -968,13 +1009,14 @@ See [example/README.md](example/README.md).
 | `notConfigured` | Call `Payriff.configure` first. |
 | `invalidConfig` | Set `publishableKey` to your application's `pr_pk_live_…` key. The secret key is always refused. |
 | `invalidOrder` | Pass the `orderId` and the `clientSecret` (`pr_cs_…`) your server got when it created the order. |
-| `unauthorized` | The publishable key is wrong or revoked, or this app's bundle id / package name is not allowed for it. |
+| `unauthorized` | The publishable key is wrong or revoked, or the key has Allowed app IDs in Payriff's dashboard and this app's bundle id / package name is not among them. Add it there (see [Device attestation](#device-attestation)). |
 | `sessionExpired` | The order does not exist in the selected region and environment, or its `clientSecret` expired. Create a new order. |
 | `orderNotPayable` | The order was already paid, expired, or does not accept cards. |
 | Blank 3-D Secure page or `networkError` in Android release builds | Add the `INTERNET` permission to the main manifest. |
 | `networkError`: "Payriff's server certificate could not be verified." | A proxy (Charles, Burp, mitmproxy) or a network that intercepts TLS sits between the app and Payriff. The SDK's connections are pinned: turn the proxy off and use the debug logs to see the traffic. |
 | `deviceCompromised` on a test device | The device is rooted or jailbroken (Android emulator images with `su` count too), a hooking tool such as Frida runs, a debugger is attached to a release build, or the check could not complete (`check failed`, for example in widget tests, which have no native plugin). Turn on `enableLogging` to see which signal matched. For development and tests, set `allowCompromisedDevices: true` and run a debug build. |
 | `deviceCompromised` with `payriffCode` `14030` | Payriff's server refused this device's Play Integrity or App Attest proof (see [Device attestation](#device-attestation)). The card was sent but not charged; the order can still be paid on another device. |
+| `paymentFailed` with `payriffCode` `14032` | The application is in ENFORCE and the request carried no attestation: an app with a plugin older than 1.1.0. Have your users update (force an update if needed), or set the mode back to MONITOR. |
 | `deviceCompromised` although `allowCompromisedDevices` is `true` | The app is a profile or release build (for example `flutter run --release`, or an app from TestFlight or a store). The flag works only in debug builds; the log says "PayriffConfig.allowCompromisedDevices is ignored outside debug builds". Run a debug build on the test device. |
 | `presentationFailed` | The `BuildContext` has no `Navigator` above it (for example a context above `MaterialApp`). |
 | No Apple Pay or Google Pay button | Turn on `enableLogging`: the `debug` line `Apple Pay offered: false (…)` names the first condition that failed, such as a missing configuration, the other platform's wallet, a Google Pay order without a `gatewayMerchantId` (set `PayriffGooglePayConfig.gatewayMerchantId`), or a device without a Visa or Mastercard card in its wallet. |

@@ -76,7 +76,7 @@ String? walletOfferProblem(
 Future<bool> walletDeviceCanPay(WalletKind kind, PayriffConfig config) =>
     switch (kind) {
       WalletKind.applePay => NativeBridge.applePayCanMakePayments(
-        // CONTRACT §19.4: mada too in region sa.
+        // CONTRACT §19.4: mada too in region ksa.
         networks: applePayNetworksFor(config.region),
         capabilities: applePayCapabilities,
       ),

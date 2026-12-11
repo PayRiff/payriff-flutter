@@ -10,8 +10,10 @@
 /// [attestationTimeLimit]. Without the field the requests do not change.
 ///
 /// Dart owns the logic (§21.7): which orders attest, the binding, the header
-/// values, the time limit and the key registration request. The plugin only
-/// makes the platform calls ([NativeBridge]).
+/// values, the time limit, the key registration request and the Keychain
+/// account of the App Attest key (one per API host and publishable key,
+/// [appAttestKeychainAccount]). The plugin only makes the platform calls
+/// ([NativeBridge]) and stores the keyId under whatever account it is given.
 ///
 /// Never logged (§21.8): the challenge, the request hash, the token, the
 /// keyId, the attestation object, the assertion and the client data.
@@ -318,28 +320,69 @@ final class AttestationFailure extends AttestationOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// The App Attest key (§21.5): one per install and API host
+// The App Attest key (§21.5): one per install, API host and publishable key
 
 /// A key registration: the registered keyId, or why there is none.
 typedef _KeyRegistration = ({String? keyId, String? failure});
 
-/// The registrations in flight, per API host. A step or a warm-up that
-/// needs a key while one is being registered for its host waits for that
-/// one instead of making another key, and a step that stops waiting at its
-/// time limit leaves it running: a late success is still stored.
+/// The registrations in flight, per Keychain account (API host and
+/// publishable key). A step or a warm-up that needs a key while one is being
+/// registered for its account waits for that one instead of making another
+/// key, and a step that stops waiting at its time limit leaves it running: a
+/// late success is still stored.
 final Map<String, Future<_KeyRegistration>> _registrations =
     <String, Future<_KeyRegistration>>{};
 
-/// Forgets the registrations in flight (`Payriff.debugReset`).
-void resetAttestationState() => _registrations.clear();
+/// The deletions of the 1.1 items in this process, per API host: each host's
+/// item is deleted once, before the first lookup of a key for that host.
+final Map<String, Future<void>> _legacyKeyDeletions = <String, Future<void>>{};
 
-/// The Keychain account of the App Attest key for [api]: its host
-/// (`api.payriff.com`, `sb-api.payriff.com`, `api.gccpay.sa`).
-String appAttestAccount(ClientApi api) => Uri.parse(api.baseUrl).host;
+/// Forgets the registrations in flight and which 1.1 items this process
+/// deleted (`Payriff.debugReset`).
+void resetAttestationState() {
+  _registrations.clear();
+  _legacyKeyDeletions.clear();
+}
 
-/// Registers a new App Attest key for [api]'s host with the order [orderId]
-/// (trimmed) and its [challenge], or waits for the registration in flight
-/// for that host. Never throws.
+/// CONTRACT §21.5 (`attestation.json` → `registration.keychain`): the
+/// Keychain account of the App Attest key for the API [host] and the
+/// [publishableKey] exactly as sent in `X-Public-Key`:
+/// `<host>/<lowercase hex SHA-256 of the key's UTF-8 bytes>`, for example
+/// `api.payriff.com/5983ada8…6826` for `pr_pk_live_TEST`. Payriff binds a
+/// key to the Payriff application of the publishable key that registered
+/// it, so an app with two publishable keys needs a key for each.
+String appAttestKeychainAccount(String host, String publishableKey) =>
+    '$host/${crypto.sha256.convert(utf8.encode(publishableKey))}';
+
+/// The Keychain account of the App Attest key for [api]'s host and
+/// publishable key ([appAttestKeychainAccount]).
+String appAttestAccount(ClientApi api) =>
+    appAttestKeychainAccount(_hostOf(api.baseUrl), api.publishableKey);
+
+/// The host of [apiBaseUrl] (`api.payriff.com`, `sb-api.payriff.com`,
+/// `api.gccpay.sa`): the account of the 1.1 item.
+String _hostOf(String apiBaseUrl) => Uri.parse(apiBaseUrl).host;
+
+/// The keyId stored for [account], looked up only after the 1.1 item of
+/// [host] is gone. `null` when there is none. Never throws.
+Future<String?> _storedKeyId(String host, String account) async {
+  await _deleteLegacyKey(host);
+  return NativeBridge.appAttestStoredKeyId(account);
+}
+
+/// CONTRACT §21.5: the 1.1 item of [host], whose account is the bare host,
+/// is deleted without being read, once per process and before the first
+/// lookup of a key for that host. Its key may belong to another publishable
+/// key, and nothing would tell the SDK, so it is never reused: each install
+/// registers one new key instead. Never throws.
+Future<void> _deleteLegacyKey(String host) => _legacyKeyDeletions.putIfAbsent(
+  host,
+  () => NativeBridge.appAttestDeleteLegacyKeyId(host),
+);
+
+/// Registers a new App Attest key for [api]'s account (its host and
+/// publishable key) with the order [orderId] (trimmed) and its [challenge],
+/// or waits for the registration in flight for that account. Never throws.
 Future<_KeyRegistration> _registerKey(
   ClientApi api,
   String orderId,
@@ -457,6 +500,8 @@ final class DeviceAttester implements PayAttestation {
   /// The keyId of the last assertion, which a 403 `14031` refers to.
   String? _lastKeyId;
 
+  /// The Keychain account of this payment's key: its API host and
+  /// publishable key.
   String get _account => appAttestAccount(_api);
 
   @override
@@ -546,10 +591,12 @@ final class DeviceAttester implements PayAttestation {
     };
   }
 
-  /// §21.5: the stored key, or a new one, and an assertion over the client
-  /// data. A key that is gone (`invalidKey`) is replaced once. Once [step]
-  /// gave up, nothing more is asked of App Attest: a registration in flight
-  /// still finishes and stores its key, but no assertion follows.
+  /// §21.5: the key stored for this API host and publishable key, or a new
+  /// one, and an assertion over the client data. The 1.1 item of the host is
+  /// deleted before the first lookup and never used. A key that is gone
+  /// (`invalidKey`) is replaced once. Once [step] gave up, nothing more is
+  /// asked of App Attest: a registration in flight still finishes and stores
+  /// its key, but no assertion follows.
   Future<AttestationOutcome> _appAttest(_Step step) async {
     AttestationFailure failure(String reason) =>
         AttestationFailure(AttestationPlatform.ios, reason);
@@ -567,7 +614,7 @@ final class DeviceAttester implements PayAttestation {
     Future<_KeyRegistration> newKey() =>
         _registerKey(_api, orderId, request.challenge, _logger);
 
-    String? keyId = await NativeBridge.appAttestStoredKeyId(account);
+    String? keyId = await _storedKeyId(_hostOf(_api.baseUrl), account);
     if (keyId == null) {
       final _KeyRegistration registered = await newKey();
       if (registered.failure != null) return failure(registered.failure!);
@@ -614,14 +661,16 @@ final class DeviceAttester implements PayAttestation {
 /// open order asks for attestation ([request]), the SDK prepares in the
 /// background so that the tap on Pay waits less: on Android the plugin's
 /// Play Integrity provider, on iOS the App Attest key of [apiBaseUrl]'s host
-/// when none is stored, registered with the order [orderId] (trimmed)
-/// through a client of its own from [newClient], closed afterwards. A
-/// payment that needs the key meanwhile waits for this registration. It
-/// never blocks, never throws and logs only what a payment would (`App
-/// Attest key registered`).
+/// and [publishableKey] (exactly as `X-Public-Key` sends it) when none is
+/// stored, registered with the order [orderId] (trimmed) through a client of
+/// its own from [newClient], closed afterwards. The host's 1.1 item is
+/// deleted before the lookup, as for a payment. A payment that needs the key
+/// meanwhile waits for this registration. It never blocks, never throws and
+/// logs only what a payment would (`App Attest key registered`).
 void warmUpAttestation({
   required AttestationRequest request,
   required String apiBaseUrl,
+  required String publishableKey,
   required String orderId,
   required SdkLogger logger,
   required ClientApi Function() newClient,
@@ -636,9 +685,10 @@ void warmUpAttestation({
       unawaited(() async {
         try {
           if (await NativeBridge.appAttestIsSupported() != true) return;
-          final String account = Uri.parse(apiBaseUrl).host;
+          final String host = _hostOf(apiBaseUrl);
+          final String account = appAttestKeychainAccount(host, publishableKey);
           if (_registrations.containsKey(account) ||
-              await NativeBridge.appAttestStoredKeyId(account) != null) {
+              await _storedKeyId(host, account) != null) {
             return;
           }
           final ClientApi api = newClient();

@@ -1,7 +1,7 @@
 // CONTRACT §19.2–§19.4 (revision 9, Payriff.js 1.3.1): mada cards and their
 // brand mark, Arabic with the right-to-left layout (form, payment view and
-// 3-D Secure sheet), the device language in region sa, and mada for Apple
-// Pay in region sa. A fake Client API, a fake WebView and a mocked
+// 3-D Secure sheet), the device language in region ksa, and mada for Apple
+// Pay in region ksa. A fake Client API, a fake WebView and a mocked
 // `payriff/native` channel. No network.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -162,15 +162,15 @@ void main() {
 
   group('Arabic and right to left (CONTRACT §19.3)', () {
     test('the device language: ar, and Arabic for other languages in '
-        'region sa', () {
+        'region ksa', () {
       expect(languageForLocaleTag('ar-SA'), PayriffLanguage.ar);
       expect(languageForLocaleTag('tr-TR'), PayriffLanguage.en);
       expect(
-        languageForLocaleTag('tr-TR', region: PayriffRegion.sa),
+        languageForLocaleTag('tr-TR', region: PayriffRegion.ksa),
         PayriffLanguage.ar,
       );
       expect(
-        languageForLocaleTag('en-US', region: PayriffRegion.sa),
+        languageForLocaleTag('en-US', region: PayriffRegion.ksa),
         PayriffLanguage.en,
       );
       expect(PayriffLanguage.ar.value, 'AR');
@@ -207,7 +207,7 @@ void main() {
       );
     });
 
-    testWidgets('region sa: a device language the SDK does not have gives '
+    testWidgets('region ksa: a device language the SDK does not have gives '
         'Arabic; region az gives English', (WidgetTester tester) async {
       NativeCalls().install();
       tester.platformDispatcher.localeTestValue = const Locale('tr', 'TR');
@@ -217,7 +217,7 @@ void main() {
       Payriff.configure(
         const PayriffConfig(
           publishableKey: testPublishableKey,
-          region: PayriffRegion.sa,
+          region: PayriffRegion.ksa,
         ),
       );
       await pumpCardApp(tester, controller, language: null);
@@ -339,7 +339,7 @@ void main() {
     for (final (PayriffRegion region, List<String> networks)
         in <(PayriffRegion, List<String>)>[
           (PayriffRegion.az, <String>['visa', 'masterCard']),
-          (PayriffRegion.sa, <String>['mada', 'visa', 'masterCard']),
+          (PayriffRegion.ksa, <String>['mada', 'visa', 'masterCard']),
         ]) {
       testWidgets('canMakePayments in region ${region.name}', (
         WidgetTester tester,

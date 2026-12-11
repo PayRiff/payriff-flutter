@@ -5,7 +5,9 @@ import Security
 
 /// The platform calls of device attestation on iOS (CONTRACT §21.5, §21.7): App Attest and the
 /// Keychain item of the keyId. Dart decides the rest: which orders attest, the binding hashes,
-/// the key registration request, the headers and the 10 s limit.
+/// the key registration request, the headers, the 10 s limit and the Keychain account
+/// (`<API host>/<publishable key hash>`, one key per API host and publishable key), which the
+/// calls below use exactly as given.
 ///
 /// - `appAttestIsSupported` -> Bool: `DCAppAttestService.shared.isSupported`; false before iOS 14
 ///   and on the simulator.
@@ -15,15 +17,18 @@ import Security
 /// - `appAttestReadKeyId` {account} -> {keyId: String or nil}
 /// - `appAttestStoreKeyId` {account, keyId} -> {stored: Bool}
 /// - `appAttestDeleteKeyId` {account, keyId} -> {deleted: Bool}, only while the stored keyId is
-///   still `keyId`, so a newer key is never removed.
+///   still `keyId`, so a newer key is never removed. Without `keyId` it deletes the item whatever
+///   it holds, without reading it: Dart sends that for the 1.1 item, whose account is the bare
+///   API host and whose key is never reused.
 ///
 /// A failed App Attest call replies `{dcError: <DCError code raw value>}`, or `{error: "unknown"}`
 /// for anything that is not a `DCError`. Nothing is logged: the keyId identifies the device, and
 /// the attestation object and the assertion are only passed on.
 enum PayriffAppAttest {
   /// The Keychain item of the keyId (`attestation.json` → `registration.keychain`): a generic
-  /// password with this service, the API host as its account, readable after the first unlock on
-  /// this device only, never synchronized.
+  /// password with this service and the account Dart sends (`<API host>/<publishable key hash>`;
+  /// 1.1 used the bare API host), readable after the first unlock on this device only, never
+  /// synchronized.
   static let keychainService = "com.payriff.sdk.app-attest"
 
   /// The Keychain is used on this queue, one call at a time.
@@ -56,7 +61,14 @@ enum PayriffAppAttest {
         ["stored": storeKeyId(keyId, account: account)]
       }
     case "appAttestDeleteKeyId":
-      guard let keyId = args?["keyId"] as? String, !keyId.isEmpty else {
+      let keyId: String?
+      switch args?["keyId"] {
+      case nil, is NSNull:
+        // No keyId: the 1.1 item, deleted whatever it holds and never read.
+        keyId = nil
+      case let value as String where !value.isEmpty:
+        keyId = value
+      default:
         result(["deleted": false])
         return true
       }
@@ -197,9 +209,10 @@ enum PayriffAppAttest {
     return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
   }
 
-  /// Deletes the stored keyId while it is still `keyId`.
-  static func deleteKeyId(_ keyId: String, account: String) -> Bool {
-    guard readKeyId(account: account) == keyId else { return false }
+  /// Deletes the stored keyId while it is still `keyId`. With no `keyId`, deletes the item
+  /// whatever it holds, without reading it.
+  static func deleteKeyId(_ keyId: String?, account: String) -> Bool {
+    if let keyId, readKeyId(account: account) != keyId { return false }
     let status = SecItemDelete(keychainQuery(account: account) as CFDictionary)
     return status == errSecSuccess || status == errSecItemNotFound
   }

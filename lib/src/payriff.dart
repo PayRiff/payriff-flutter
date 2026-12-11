@@ -22,6 +22,7 @@ import 'internal/request.dart';
 import 'internal/strings.dart';
 import 'internal/ui/presenter.dart';
 import 'internal/ui/three_ds_presentation.dart';
+import 'internal/version.dart';
 import 'internal/wallet/wallet_rules.dart';
 import 'log.dart';
 import 'result.dart';
@@ -91,8 +92,9 @@ retrieveOrderForPayment({
 /// );
 /// ```
 abstract final class Payriff {
-  /// The version of this package.
-  static const String version = '1.1.1';
+  /// The version of this package. Every Client API request also sends it as
+  /// `X-Payriff-Sdk: f.<version>`.
+  static const String version = payriffVersion;
 
   static PayriffConfig? _config;
 
@@ -118,7 +120,7 @@ abstract final class Payriff {
   /// logged as a warning (`Invalid configuration: …`) and makes the card
   /// calls fail with [PayriffErrorCode.invalidConfig]. Outside debug builds
   /// `PayriffConfig.allowCompromisedDevices` is ignored, with a warning.
-  /// [PayriffRegion.sa] with [PayriffEnvironment.sandbox] logs a warning:
+  /// [PayriffRegion.ksa] with [PayriffEnvironment.sandbox] logs a warning:
   /// that region has no sandbox, so its payments charge real cards. An
   /// invalid `PayriffConfig.applePay` is logged as a warning
   /// (`Invalid Apple Pay configuration: …`) and leaves Apple Pay off; card
@@ -131,11 +133,11 @@ abstract final class Payriff {
       'Configured: environment ${config.environment.name}, '
       'region ${config.region.name}, publishable key ${redactSecret(key)}',
     );
-    // CONTRACT §16.2: region sa has no sandbox.
-    if (config.region == PayriffRegion.sa &&
+    // CONTRACT §16.2: region ksa has no sandbox.
+    if (config.region == PayriffRegion.ksa &&
         config.environment == PayriffEnvironment.sandbox) {
       logger.warning(
-        'Region sa has no sandbox: card payments go to production '
+        'Region ksa has no sandbox: card payments go to production '
         '(${config.apiBaseUrl}) and charge real cards.',
       );
     }
@@ -423,6 +425,7 @@ abstract final class Payriff {
       warmUpAttestation(
         request: attestation,
         apiBaseUrl: config.apiBaseUrl,
+        publishableKey: publishableKey,
         orderId: id,
         logger: logger,
         newClient: newClient,

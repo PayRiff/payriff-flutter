@@ -144,7 +144,9 @@ class NativeCalls {
   /// The reply of `appAttestIsSupported`.
   Object? appAttestSupported = true;
 
-  /// The Keychain: the keyId stored per account (API host).
+  /// The Keychain: the keyId stored per account,
+  /// `<API host>/<publishable key hash>` (CONTRACT §21.5); a 1.1 item's
+  /// account is the bare host.
   final Map<String, String> keychain = <String, String>{};
 
   /// Replies of `appAttestGenerateKey`; by default `{keyId: KEY<n>+/=}`.
@@ -310,6 +312,12 @@ class NativeCalls {
             case 'appAttestDeleteKeyId':
               final Map<Object?, Object?> args =
                   call.arguments as Map<Object?, Object?>;
+              // As the plugin: without a keyId (the 1.1 item) the item goes
+              // whatever it holds, unread.
+              if (args['keyId'] == null) {
+                keychain.remove(args['account']);
+                return <String, Object?>{'deleted': true};
+              }
               final bool current = keychain[args['account']] == args['keyId'];
               if (current) keychain.remove(args['account']);
               return <String, Object?>{'deleted': current};

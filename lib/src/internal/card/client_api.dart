@@ -16,9 +16,16 @@ import '../../error.dart';
 import '../http_log.dart';
 import '../logger.dart';
 import '../request.dart';
+import '../version.dart';
 import 'card_clock.dart';
 import 'device_integrity.dart' show deviceCompromisedError;
 import 'tls_pins.dart';
+
+/// CONTRACT §16.3 (revision 17): the header with the SDK's platform and
+/// version, [payriffSdkHeaderValue] (`f.<Payriff.version>`), on every Client
+/// API request and nowhere else. Not secret: the debug HTTP lines show it as
+/// is.
+const String payriffSdkHeader = 'X-Payriff-Sdk';
 
 /// Timeout of a Client API GET.
 const Duration clientGetTimeout = Duration(seconds: 15);
@@ -199,8 +206,10 @@ String newIdempotencyKey([math.Random? random]) {
 /// One Client API session: the publishable key, one order's client secret
 /// and the app id.
 ///
-/// Every call returns the envelope's `payload` (an empty map when it has
-/// none) or throws a [PayriffException] mapped as in CONTRACT §16.3.
+/// Every request goes through it and carries the headers of CONTRACT §16.3,
+/// [payriffSdkHeader] included. Every call returns the envelope's `payload`
+/// (an empty map when it has none) or throws a [PayriffException] mapped as
+/// in §16.3.
 final class ClientApi {
   /// Creates a client. It owns a pinned `dart:io` client
   /// ([pinnedHttpClient], CONTRACT §16.15; never `http.Client()`, so a zone
@@ -208,13 +217,12 @@ final class ClientApi {
   /// closes it in [close].
   ClientApi({
     required this.baseUrl,
-    required String publishableKey,
+    required this.publishableKey,
     required String clientSecret,
     required String? appId,
     required CardClock clock,
     SdkLogger? logger,
-  }) : _publishableKey = publishableKey,
-       _clientSecret = clientSecret,
+  }) : _clientSecret = clientSecret,
        _appId = appId,
        _clock = clock,
        _logger = logger ?? SdkLogger.silent,
@@ -225,7 +233,10 @@ final class ClientApi {
   /// The API base URL without a trailing slash: `PayriffConfig.apiBaseUrl`.
   final String baseUrl;
 
-  final String _publishableKey;
+  /// The publishable key exactly as sent in `X-Public-Key`. Not secret; the
+  /// App Attest Keychain account hashes it (CONTRACT §21.5).
+  final String publishableKey;
+
   final String _clientSecret;
   final String? _appId;
   final CardClock _clock;
@@ -432,11 +443,14 @@ final class ClientApi {
       // somewhere else, so it is taken as the (unsuccessful) answer.
       ..followRedirects = false
       ..headers['Accept'] = 'application/json'
-      ..headers['X-Public-Key'] = _publishableKey
+      ..headers['X-Public-Key'] = publishableKey
       ..headers['X-Client-Secret'] = _clientSecret
       ..headers.addAll(extraHeaders);
     final String? appId = _appId;
     if (appId != null) request.headers['X-Client-App-Id'] = appId;
+    // CONTRACT §16.3: every Client API request, and only these, goes through
+    // here, so every one says which SDK and version sent it.
+    request.headers[payriffSdkHeader] = payriffSdkHeaderValue;
     if (body != null) request.bodyBytes = body;
     _logger.debug(target);
     if (httpDetailsLogged) {

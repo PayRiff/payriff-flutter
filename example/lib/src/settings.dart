@@ -9,8 +9,9 @@ const String _envEnvironment = String.fromEnvironment(
   'PAYRIFF_ENVIRONMENT',
   defaultValue: 'sandbox',
 );
-// `az` (api.payriff.com) or `sa` (api.gccpay.sa). Region sa has no sandbox:
-// with PAYRIFF_ENVIRONMENT sandbox it still charges real cards.
+// `az` (api.payriff.com) or `ksa` (api.gccpay.sa). The old name `sa` still
+// works and means `ksa`. Region ksa has no sandbox: with
+// PAYRIFF_ENVIRONMENT sandbox it still charges real cards.
 const String _envRegion = String.fromEnvironment(
   'PAYRIFF_REGION',
   defaultValue: 'az',
@@ -36,6 +37,13 @@ const String _envGooglePayMerchantId = String.fromEnvironment(
   'PAYRIFF_GOOGLE_PAY_MERCHANT_ID',
 );
 
+/// The region named by `PAYRIFF_REGION`: `ksa`, or the old name `sa`, gives
+/// [PayriffRegion.ksa]; anything else gives [PayriffRegion.az].
+PayriffRegion parseRegion(String value) => switch (value.trim().toLowerCase()) {
+  'ksa' || 'sa' => PayriffRegion.ksa,
+  _ => PayriffRegion.az,
+};
+
 /// The settings of the example app, from `--dart-define-from-file`.
 class ExampleSettings {
   ExampleSettings({
@@ -54,9 +62,7 @@ class ExampleSettings {
     environment: _envEnvironment.toLowerCase() == 'production'
         ? PayriffEnvironment.production
         : PayriffEnvironment.sandbox,
-    region: _envRegion.toLowerCase() == 'sa'
-        ? PayriffRegion.sa
-        : PayriffRegion.az,
+    region: parseRegion(_envRegion),
     publishableKey: _envPublishableKey,
     applePayMerchantId: _envApplePayMerchantId,
     googlePay: _envGooglePay.trim().toLowerCase() == 'true',
@@ -65,7 +71,7 @@ class ExampleSettings {
 
   PayriffEnvironment environment;
 
-  /// The region; [PayriffRegion.sa] has no sandbox.
+  /// The region; [PayriffRegion.ksa] has no sandbox.
   PayriffRegion region;
 
   /// The publishable key; empty shows the "add a publishable key" message on

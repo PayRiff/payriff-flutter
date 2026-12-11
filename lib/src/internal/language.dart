@@ -7,7 +7,7 @@ import '../config.dart';
 /// CONTRACT §3.1 and §19.3: maps a locale tag such as `az-AZ`, `ru_RU`,
 /// `ar-SA` or `en-US` to a [PayriffLanguage], using the primary language
 /// subtag. A language the SDK does not have falls back to English, and to
-/// Arabic in [PayriffRegion.sa].
+/// Arabic in [PayriffRegion.ksa].
 PayriffLanguage languageForLocaleTag(
   String localeTag, {
   PayriffRegion region = PayriffRegion.az,
@@ -21,7 +21,7 @@ PayriffLanguage languageForLocaleTag(
     'ru' => PayriffLanguage.ru,
     'en' => PayriffLanguage.en,
     'ar' => PayriffLanguage.ar,
-    _ => region == PayriffRegion.sa ? PayriffLanguage.ar : PayriffLanguage.en,
+    _ => region == PayriffRegion.ksa ? PayriffLanguage.ar : PayriffLanguage.en,
   };
 }
 

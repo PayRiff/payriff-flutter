@@ -68,11 +68,11 @@ const Duration applePaySheetBudget = Duration(seconds: 20);
 const List<String> applePayNetworks = <String>['visa', 'masterCard'];
 
 /// The Apple Pay networks of [region] (CONTRACT §19.4, `wallet.json` →
-/// `applePayNetworks`): [PayriffRegion.sa] adds mada, which needs the
+/// `applePayNetworks`): [PayriffRegion.ksa] adds mada, which needs the
 /// country code `SA` that the region sets.
 List<String> applePayNetworksFor(PayriffRegion region) => switch (region) {
   PayriffRegion.az => applePayNetworks,
-  PayriffRegion.sa => const <String>['mada', 'visa', 'masterCard'],
+  PayriffRegion.ksa => const <String>['mada', 'visa', 'masterCard'],
 };
 
 /// The merchant capabilities of the Apple Pay request and of
@@ -190,7 +190,7 @@ const String walletDeviceCheckLate = 'the device check did not answer in time';
 /// The country of [region]: `AZ` or `SA`.
 String walletCountryCode(PayriffRegion region) => switch (region) {
   PayriffRegion.az => 'AZ',
-  PayriffRegion.sa => 'SA',
+  PayriffRegion.ksa => 'SA',
 };
 
 /// The order's currency, trimmed and upper-cased; `null` when blank.

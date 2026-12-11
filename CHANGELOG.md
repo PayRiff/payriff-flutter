@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.2.0 - 2026-12-11
+
+### Added
+
+- Every Client API request (the order, the payment, card or wallet, the
+  3-D Secure steps, the status and the App Attest key registration) now
+  sends `X-Payriff-Sdk: f.<version>`, for example `f.1.2.0`: the SDK's
+  platform and version and nothing else, so Payriff can see which SDK
+  versions its merchants use before they turn on device attestation
+  enforcement (CONTRACT revision 17). The debug HTTP lines show it as is.
+  The 3-D Secure pages, Apple and Google never get it.
+
+### Changed
+
+- iOS: the App Attest key is now kept per Payriff host **and publishable
+  key**, because Payriff binds a key to the Payriff application of the
+  publishable key that registered it. Its Keychain account is
+  `<host>/<SHA-256 of the publishable key>`. The 1.1 key, kept per host,
+  is deleted without being read and never reused, so each install
+  registers one new key after the update, with its first payment or
+  payment view that asks for attestation.
+- Device attestation setup is now self-service in Payriff's dashboard
+  (documentation): add the Android package name and the iOS bundle id to
+  the publishable key's Allowed app IDs and choose the application's mode
+  (OFF, MONITOR or ENFORCE). Nothing goes to Payriff by hand any more. See
+  Device attestation in the README.
+- The Saudi region is now `PayriffRegion.ksa` (Saudi Arabia, GCC Pay,
+  `https://api.gccpay.sa`), matching Payriff.js's region KSA (CONTRACT
+  revision 16). The host does not change.
+- `PayriffRegion.sa` keeps working as a deprecated alias of `ksa` until
+  2.0: it is the same value, so 1.1 code compiles and behaves as before.
+- Logs and the no-sandbox warning say `ksa`: `region ksa` in
+  `Configured: …` and `PayriffConfig.toString()`, and `Region ksa has no
+  sandbox: …`.
+
 ## 1.1.1 - 2026-12-01
 
 ### Fixed

@@ -22,13 +22,18 @@ flutter run --dart-define-from-file=config.json
 |---|---|
 | `PAYRIFF_PUBLISHABLE_KEY` | The publishable key of your Payriff application (`pr_pk_live_…`). Safe to ship: it only works with an order's `clientSecret`. |
 | `PAYRIFF_ENVIRONMENT` | `sandbox` (default) or `production`. |
-| `PAYRIFF_REGION` | `az` (default, `api.payriff.com`) or `sa` (Saudi Arabia, GCC Pay, `api.gccpay.sa`). **Region `sa` has no sandbox:** with `PAYRIFF_ENVIRONMENT` `sandbox` its payments still go to production and charge real cards. |
+| `PAYRIFF_REGION` | `az` (default, `api.payriff.com`) or `ksa` (Saudi Arabia, GCC Pay, `api.gccpay.sa`). The old value `sa` still works and means `ksa`. **Region `ksa` has no sandbox:** with `PAYRIFF_ENVIRONMENT` `sandbox` its payments still go to production and charge real cards. |
 | `PAYRIFF_APPLE_PAY_MERCHANT_ID` | iOS: your Apple Pay merchant ID (`merchant.…`). Empty (default) leaves Apple Pay off. See [Apple Pay and Google Pay](#apple-pay-and-google-pay). |
 | `PAYRIFF_GOOGLE_PAY` | Android: `true` shows Google Pay; `false` (default) leaves it off. |
 | `PAYRIFF_GOOGLE_PAY_MERCHANT_ID` | Android, optional: your merchant ID from the Google Pay & Wallet Console. |
 
-Payriff only accepts apps it knows: ask Payriff to allow the bundle id and
-package name `com.payriff.example.flutter` for your publishable key.
+If your publishable key has Allowed app IDs in Payriff's dashboard, add
+`com.payriff.example.flutter` (the bundle id and the package name) to them;
+a key with a list refuses other apps with `unauthorized`. With device
+attestation in ENFORCE, a locally run example passes only in the sandbox on
+iOS, and on Android only with its signing certificate and **Allow installs
+outside Google Play** set in Payriff's dashboard. See Device attestation in
+the package README.
 
 To run on an iPhone, put your Apple team into the git-ignored
 `ios/Flutter/Signing.xcconfig`:

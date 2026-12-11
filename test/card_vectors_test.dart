@@ -20,7 +20,9 @@ import 'package:payriff/src/internal/card/format.dart';
 import 'package:payriff/src/internal/card/next_action.dart';
 import 'package:payriff/src/internal/card/three_ds_policy.dart';
 import 'package:payriff/src/internal/card/validation.dart';
+import 'package:payriff/src/internal/http_log.dart';
 import 'package:payriff/src/internal/status_resolution.dart';
+import 'package:payriff/src/internal/version.dart';
 import 'package:webview_flutter/webview_flutter.dart' show NavigationDecision;
 
 import 'support/card_support.dart';
@@ -589,6 +591,9 @@ void main() {
             in (c['absentHeaders'] as List<Object?>?) ?? <Object?>[]) {
           expect(request.headers.containsKey(name), isFalse, reason: '$name');
         }
+        // CONTRACT §16.3, revision 17: every Client API request, with or
+        // without `requiredHeaders` in its case.
+        expect(request.headers['X-Payriff-Sdk'], 'f.${Payriff.version}');
         final Object? body = c['body'];
         if (body is Map<String, Object?>) {
           final Object? sent = jsonDecode(request.body);
@@ -597,6 +602,51 @@ void main() {
         }
       });
     }
+
+    test('requests: every case with requiredHeaders lists X-Payriff-Sdk', () {
+      final List<Map<String, Object?>> cases = _list(v['requests'])
+          .where((Map<String, Object?> c) => c['requiredHeaders'] != null)
+          .toList();
+      expect(cases.map((Map<String, Object?> c) => c['name']), <String>[
+        'GET order',
+        'POST pay',
+        'GET three-ds',
+        'GET status',
+      ]);
+      for (final Map<String, Object?> c in cases) {
+        expect(c['requiredHeaders'], contains('X-Payriff-Sdk'));
+      }
+    });
+
+    test('sdkHeader: X-Payriff-Sdk is f.<Payriff.version> on both '
+        'platforms', () {
+      final Map<String, Object?> sdk = v['sdkHeader']! as Map<String, Object?>;
+      final Map<String, Object?> platforms =
+          sdk['platforms']! as Map<String, Object?>;
+      expect(sdk['name'], payriffSdkHeader);
+      expect(sdk['format'], '<platform>.<version>');
+      expect(platforms['flutter'], 'f');
+      expect(
+        payriffSdkHeaderValue,
+        '${platforms['flutter']}.${Payriff.version}',
+      );
+      // The example only shows the shape: it names a version, not this one.
+      final RegExp shape = RegExp(r'^f\.\d+\.\d+\.\d+$');
+      expect(
+        (sdk['examples']! as Map<String, Object?>)['flutter'],
+        matches(shape),
+      );
+      expect(payriffSdkHeaderValue, matches(shape));
+    });
+
+    test('X-Payriff-Sdk shows as is in the debug HTTP lines', () {
+      expect(
+        redactHeaders(<String, String>{
+          payriffSdkHeader: payriffSdkHeaderValue,
+        }),
+        <String, String>{'X-Payriff-Sdk': 'f.${Payriff.version}'},
+      );
+    });
 
     for (final Map<String, Object?> c in _list(v['keys'])) {
       test('keys: ${c['name']}', () {

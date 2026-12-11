@@ -13,7 +13,7 @@ enum PayriffEnvironment {
   /// `https://sb-api.payriff.com`, region [PayriffRegion.az]'s sandbox. That
   /// host is provisional until Payriff confirms it (CONTRACT §16.2).
   ///
-  /// [PayriffRegion.sa] has no sandbox: its sandbox payments go to
+  /// [PayriffRegion.ksa] has no sandbox: its sandbox payments go to
   /// production (`https://api.gccpay.sa`) and charge real cards.
   sandbox,
 }
@@ -24,12 +24,19 @@ enum PayriffRegion {
   /// `https://sb-api.payriff.com` in [PayriffEnvironment.sandbox].
   az,
 
-  /// Saudi Arabia (GCC Pay): `https://api.gccpay.sa`.
+  /// Saudi Arabia (GCC Pay): `https://api.gccpay.sa`. The name matches
+  /// Payriff.js's region KSA.
   ///
   /// There is no Saudi sandbox: [PayriffEnvironment.sandbox] uses
   /// `https://api.gccpay.sa` too, so its payments charge real cards, and
   /// `Payriff.configure` logs a warning.
-  sa,
+  ksa;
+
+  /// The old name of [PayriffRegion.ksa], kept so 1.1 code still compiles.
+  /// It is the same value: `PayriffRegion.sa == PayriffRegion.ksa`, and its
+  /// `name` is `ksa`. It is removed in 2.0.
+  @Deprecated('Renamed to PayriffRegion.ksa.')
+  static const PayriffRegion sa = ksa;
 }
 
 /// Languages of the SDK's card form, payment view and 3-D Secure sheet.
@@ -196,14 +203,14 @@ final class PayriffConfig {
 
   /// The Payriff region. Defaults to [PayriffRegion.az].
   ///
-  /// [PayriffRegion.sa] has no sandbox: with [PayriffEnvironment.sandbox],
+  /// [PayriffRegion.ksa] has no sandbox: with [PayriffEnvironment.sandbox],
   /// payments go to production and charge real cards.
   final PayriffRegion region;
 
   /// The language of the card form, the payment view and the 3-D Secure
   /// sheet. `null` uses the device language: Azerbaijani, Russian, Arabic
   /// or English, and for any other device language English in
-  /// [PayriffRegion.az] and Arabic in [PayriffRegion.sa].
+  /// [PayriffRegion.az] and Arabic in [PayriffRegion.ksa].
   final PayriffLanguage? language;
 
   /// Whether the SDK emits log entries to `Payriff.logStream` and, in debug
@@ -263,7 +270,7 @@ final class PayriffConfig {
   /// * [PayriffRegion.az]: `https://api.payriff.com`, and
   ///   `https://sb-api.payriff.com` in [PayriffEnvironment.sandbox] (that
   ///   host is provisional).
-  /// * [PayriffRegion.sa]: `https://api.gccpay.sa` in both environments.
+  /// * [PayriffRegion.ksa]: `https://api.gccpay.sa` in both environments.
   ///   There is no Saudi sandbox: sandbox payments charge real cards.
   String get apiBaseUrl => switch ((region, environment)) {
     (PayriffRegion.az, PayriffEnvironment.production) =>
@@ -271,11 +278,11 @@ final class PayriffConfig {
     // Provisional until Payriff confirms it; it lives only here.
     (PayriffRegion.az, PayriffEnvironment.sandbox) =>
       'https://sb-api.payriff.com',
-    (PayriffRegion.sa, PayriffEnvironment.production) =>
+    (PayriffRegion.ksa, PayriffEnvironment.production) =>
       'https://api.gccpay.sa',
     // No Saudi sandbox (owner decision 2026-10-27): sandbox payments go to
     // production.
-    (PayriffRegion.sa, PayriffEnvironment.sandbox) => 'https://api.gccpay.sa',
+    (PayriffRegion.ksa, PayriffEnvironment.sandbox) => 'https://api.gccpay.sa',
   };
 
   /// A description without secrets: the publishable key is shown as

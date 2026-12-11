@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:payriff/payriff.dart';
+import 'package:payriff/src/internal/card/card_clock.dart';
 import 'package:payriff/src/internal/card/client_api.dart';
 import 'package:payriff/src/internal/logger.dart';
 import 'package:payriff/src/internal/request.dart';
@@ -191,14 +192,14 @@ void main() {
       const PayriffConfig config = PayriffConfig(
         publishableKey: ' pr_pk_live_SECRETISH ',
         environment: PayriffEnvironment.sandbox,
-        region: PayriffRegion.sa,
+        region: PayriffRegion.ksa,
         language: PayriffLanguage.az,
         enableLogging: true,
         allowCompromisedDevices: true,
       );
       expect(
         config.toString(),
-        'PayriffConfig(environment: sandbox, region: sa, language: AZ, '
+        'PayriffConfig(environment: sandbox, region: ksa, language: AZ, '
         'enableLogging: true, allowCompromisedDevices: true, '
         'applePay: null, googlePay: null, publishableKey: ***(20))',
       );
@@ -220,6 +221,28 @@ void main() {
       expect(
         const PayriffConfig(publishableKey: '   ').toString(),
         contains('publishableKey: null'),
+      );
+    });
+
+    test('the Saudi region is ksa, and the old name sa is the same value '
+        '(CONTRACT §16.2, revision 16)', () {
+      expect(PayriffRegion.values, <PayriffRegion>[
+        PayriffRegion.az,
+        PayriffRegion.ksa,
+      ]);
+      expect(PayriffRegion.ksa.name, 'ksa');
+      // ignore: deprecated_member_use_from_same_package
+      const PayriffRegion legacy = PayriffRegion.sa;
+      expect(legacy, PayriffRegion.ksa);
+      expect(identical(legacy, PayriffRegion.ksa), isTrue);
+      expect(legacy.name, 'ksa');
+      expect(
+        const PayriffConfig(region: legacy).apiBaseUrl,
+        'https://api.gccpay.sa',
+      );
+      expect(
+        const PayriffConfig(region: legacy).toString(),
+        contains('region: ksa'),
       );
     });
 
@@ -296,6 +319,57 @@ void main() {
         multiLine: true,
       ).firstMatch(File('pubspec.yaml').readAsStringSync());
       expect(Payriff.version, match!.group(1));
+    });
+
+    test('the native halves carry the same version as Payriff.version', () {
+      String? version(String path, String pattern) => RegExp(
+        pattern,
+        multiLine: true,
+      ).firstMatch(File(path).readAsStringSync())?.group(1);
+      expect(
+        version('ios/payriff.podspec', r"^\s*s\.version\s*=\s*'([^']+)'"),
+        Payriff.version,
+      );
+      expect(
+        version('android/build.gradle.kts', r'^version = "([^"]+)"'),
+        Payriff.version,
+      );
+    });
+
+    test('every Client API request says X-Payriff-Sdk: f.<Payriff.version> '
+        '(CONTRACT §16.3)', () async {
+      final List<http.Request> sent = <http.Request>[];
+      debugPayriffClientApiHttpClient = () =>
+          MockClient((http.Request request) async {
+            sent.add(request);
+            return http.Response('{"code":"00000","payload":{}}', 200);
+          });
+      addTearDown(() => debugPayriffClientApiHttpClient = null);
+      final ClientApi api = ClientApi(
+        baseUrl: const PayriffConfig().apiBaseUrl,
+        publishableKey: 'pr_pk_live_TEST',
+        clientSecret: 'pr_cs_TEST',
+        appId: null,
+        clock: const SystemCardClock(),
+      );
+      addTearDown(api.close);
+      await api.retrieveOrder('o1');
+      await api.threeDs('o1');
+      await api.status('o1');
+      await api.pay(
+        'o1',
+        PayRequest(
+          body: payBody('ENC'),
+          wrappedKey: 'WRAPPED',
+          idempotencyKey: newIdempotencyKey(),
+        ),
+      );
+      await api.registerAppAttestKey('o1', keyId: 'K', attestation: 'A');
+      expect(sent, hasLength(5));
+      for (final http.Request r in sent) {
+        expect(r.headers['X-Payriff-Sdk'], 'f.${Payriff.version}');
+      }
+      expect(Payriff.version, matches(RegExp(r'^\d+\.\d+\.\d+$')));
     });
 
     test('the API host of every region and environment keeps its paths in '
@@ -407,7 +481,7 @@ void main() {
         redactUrl('https://sb-api.payriff.com/api/v3/client/orders/o1/status'),
         'https://sb-api.payriff.com/api/v3/client/orders/o1/status',
       );
-      // Region sa's host (CONTRACT §16.2).
+      // Region ksa's host (CONTRACT §16.2).
       expect(
         redactUrl(
           'https://api.gccpay.sa/api/v3/client/orders/'
@@ -662,6 +736,38 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('region ksa is logged as ksa, with the no-sandbox warning '
+        '(CONTRACT §11, §16.2, revision 16)', () async {
+      final List<PayriffLogEntry> entries = <PayriffLogEntry>[];
+      final StreamSubscription<PayriffLogEntry> subscription = Payriff.logStream
+          .listen(entries.add);
+      addTearDown(subscription.cancel);
+      const String key = 'pr_pk_live_VERYSECRETPUBLISHABLE';
+      Payriff.configure(
+        const PayriffConfig(
+          publishableKey: key,
+          environment: PayriffEnvironment.sandbox,
+          // ignore: deprecated_member_use_from_same_package
+          region: PayriffRegion.sa,
+          enableLogging: true,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        entries.map((PayriffLogEntry e) => e.message),
+        containsAll(<String>[
+          'Configured: environment sandbox, region ksa, publishable key '
+              '***(${key.length})',
+          'Region ksa has no sandbox: card payments go to production '
+              '(https://api.gccpay.sa) and charge real cards.',
+        ]),
+      );
+      for (final PayriffLogEntry entry in entries) {
+        expect(entry.message, isNot(contains('region sa')));
+        expect(entry.message, isNot(contains('Region sa ')));
+      }
     });
 
     test('nothing is logged when logging is off', () async {

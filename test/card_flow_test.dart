@@ -172,6 +172,8 @@ void main() {
         expect(r.headers['X-Public-Key'], testPublishableKey);
         expect(r.headers['X-Client-Secret'], testClientSecret);
         expect(r.headers['X-Client-App-Id'], testAppId);
+        // CONTRACT §16.3, revision 17: the SDK's platform and version.
+        expect(r.headers['X-Payriff-Sdk'], 'f.${Payriff.version}');
         expect(r.headers.containsKey('Authorization'), isFalse);
         expect(r.headers.containsKey('Origin'), isFalse);
       }
@@ -442,7 +444,11 @@ void main() {
       final LoadRequestParams load = page.requests.single;
       expect(load.uri.toString(), 'https://acs.bank.example/challenge');
       expect(load.method, LoadRequestMethod.post);
-      expect(load.headers['Content-Type'], 'application/x-www-form-urlencoded');
+      // Only the form's type: the bank's page gets no Client API header,
+      // X-Payriff-Sdk included (CONTRACT §16.3).
+      expect(load.headers, <String, String>{
+        'Content-Type': 'application/x-www-form-urlencoded',
+      });
       expect(utf8.decode(load.body!), 'creq=CREQ-VALUE-42&threeDSSessionData=');
       expect(page.javaScriptMode, JavaScriptMode.unrestricted);
       expect(page.zoomEnabled, isFalse);
@@ -538,7 +544,7 @@ void main() {
       expect(find.byType(PayriffThreeDsSheet), findsNothing);
     });
 
-    testWidgets('region sa: every call goes to api.gccpay.sa, whose '
+    testWidgets('region ksa: every call goes to api.gccpay.sa, whose '
         'callback ends the step and keeps its path in the log', (
       WidgetTester tester,
     ) async {
@@ -556,7 +562,7 @@ void main() {
           statuses: <String>['PENDING', 'APPROVED'],
         ),
         config: const PayriffConfig(
-          region: PayriffRegion.sa,
+          region: PayriffRegion.ksa,
           publishableKey: testPublishableKey,
           enableLogging: true,
         ),

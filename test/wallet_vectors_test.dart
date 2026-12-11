@@ -325,7 +325,7 @@ void main() {
     expect(applePayCapabilities, <String>['threeDSecure']);
   });
 
-  test('applePayNetworks: region sa adds mada (CONTRACT §19.4)', () {
+  test('applePayNetworks: region ksa adds mada (CONTRACT §19.4)', () {
     final Map<String, Object?> networks =
         _v['applePayNetworks']! as Map<String, Object?>;
     for (final PayriffRegion region in PayriffRegion.values) {
@@ -383,6 +383,9 @@ void main() {
           for (final Object? name in c['requiredHeaders']! as List<Object?>) {
             expect(headers[(name! as String).toLowerCase()], isNotEmpty);
           }
+          // CONTRACT §16.3, revision 17: the wallet /pay too.
+          expect(c['requiredHeaders'], contains('X-Payriff-Sdk'));
+          expect(headers['x-payriff-sdk'], 'f.${Payriff.version}');
           for (final Object? name in c['absentHeaders']! as List<Object?>) {
             expect(
               headers.containsKey((name! as String).toLowerCase()),

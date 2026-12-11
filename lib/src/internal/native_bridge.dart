@@ -641,9 +641,9 @@ abstract final class NativeBridge {
     );
   }
 
-  /// iOS: the keyId stored in the Keychain for [account] (the API host), or
-  /// `null` when there is none, it cannot be read or it is not a keyId.
-  /// Never throws.
+  /// iOS: the keyId stored in the Keychain for [account]
+  /// (`<API host>/<publishable key hash>`, CONTRACT §21.5), or `null` when
+  /// there is none, it cannot be read or it is not a keyId. Never throws.
   static Future<String?> appAttestStoredKeyId(String account) async {
     try {
       final Object? reply = await channel.invokeMethod<Object?>(
@@ -686,6 +686,21 @@ abstract final class NativeBridge {
       );
     } on Object {
       // Nothing to do: the next attempt finds the key and Payriff decides.
+    }
+  }
+
+  /// iOS (CONTRACT §21.5): deletes the 1.1 item of the API [host], whose
+  /// account is the bare host, whatever keyId it holds. The same
+  /// `appAttestDeleteKeyId` call without a `keyId`, so the plugin deletes
+  /// it without reading it. Never throws.
+  static Future<void> appAttestDeleteLegacyKeyId(String host) async {
+    try {
+      await channel.invokeMethod<Object?>(
+        'appAttestDeleteKeyId',
+        <String, Object?>{'account': host},
+      );
+    } on Object {
+      // Never read either way: the next process tries again.
     }
   }
 
